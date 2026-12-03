@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Eye,
   FileSpreadsheet,
+  Plus,
   RefreshCw,
   Upload,
   ChevronLeft,
@@ -15,6 +16,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useApi, errMsg } from "@/lib/api";
 import { NativeSelect, scoreColor } from "@/components/common";
+import GenericAuditFormModal from "@/components/GenericAuditFormModal";
 
 const SEARCH_FIELDS = [
   { value: "id", label: "Audit ID / ID" },
@@ -56,8 +58,9 @@ export default function TransmonAuditReport() {
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [data, setData] = useState({ items: [], total: 0, total_pages: 1, summary: {} });
-  const [metadata, setMetadata] = useState({ processes: ["SM FORM"] });
+  const [metadata, setMetadata] = useState({ processes: ["SM FORM"], forms: [] });
   const [selectedAudit, setSelectedAudit] = useState(null);
+  const [auditFormState, setAuditFormState] = useState(null);
 
   // Load Metadata
   useEffect(() => {
@@ -182,6 +185,14 @@ export default function TransmonAuditReport() {
               accept=".xls,.xlsx,.csv"
               className="hidden"
             />
+            <Button
+              size="sm"
+              onClick={() => setAuditFormState({ existingAudit: null })}
+              className="bg-[#16357F] hover:bg-[#10265c] text-white text-xs"
+            >
+              <Plus className="mr-1.5 h-3.5 w-3.5" />
+              New Audit
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -410,12 +421,9 @@ export default function TransmonAuditReport() {
                             <Eye className="h-4 w-4" />
                           </button>
                           <button
-                            onClick={() => {
-                              setSelectedAudit(row);
-                              toast.info(`Viewing details for ${row["Audit Id"]}`);
-                            }}
-                            title="View Audit Link"
-                            className="p-1 text-slate-400 hover:text-slate-600 rounded"
+                            onClick={() => setAuditFormState({ existingAudit: row })}
+                            title="Open / Edit in Audit Form"
+                            className="p-1 text-slate-500 hover:text-[#1B3F94] rounded"
                           >
                             <RefreshCw className="h-3.5 w-3.5" />
                           </button>
@@ -662,6 +670,17 @@ export default function TransmonAuditReport() {
             </div>
           </DialogContent>
         </Dialog>
+      )}
+
+      {auditFormState && (
+        <GenericAuditFormModal
+          open
+          onClose={() => setAuditFormState(null)}
+          forms={metadata.forms || []}
+          initialFormId={processName === "All" ? "" : processName}
+          existingAudit={auditFormState.existingAudit}
+          onSaved={() => loadAudits(1, activeSearch)}
+        />
       )}
     </div>
   );

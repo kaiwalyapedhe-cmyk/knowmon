@@ -107,6 +107,12 @@ pub struct FormIn {
     #[serde(default)]
     pub process_name: Option<String>,
     #[serde(default)]
+    pub client_name: Option<String>,
+    #[serde(default)]
+    pub section_b_fields: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    pub sections: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
     pub criteria: Vec<Criterion>,
 }
 

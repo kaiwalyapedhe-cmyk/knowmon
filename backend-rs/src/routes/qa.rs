@@ -191,6 +191,9 @@ async fn create_form(
         "channel": &body.channel,
         "form_id": &fid,
         "process_name": body.process_name.as_deref().unwrap_or(&body.name),
+        "client_name": body.client_name.as_deref().unwrap_or(""),
+        "section_b_fields": body.section_b_fields.clone().unwrap_or_default(),
+        "sections": body.sections.clone().unwrap_or_default(),
         "criteria": criteria_values(&body.criteria),
         "id": &fid,
         "version": 1i32,
@@ -218,18 +221,31 @@ async fn update_form(
         snapshot_form(&st.db, &current, &m, "Before edit").await?;
         version += 1;
     }
+    let mut updates = as_doc(json!( {
+        "name": &body.name,
+        "description": &body.description,
+        "channel": &body.channel,
+        "criteria": criteria_values(&body.criteria),
+        "version": version,
+        "updated_at": now(),
+    }));
+    if let Some(ref p) = body.process_name {
+        updates.insert("process_name", json!(p));
+    }
+    if let Some(ref c) = body.client_name {
+        updates.insert("client_name", json!(c));
+    }
+    if let Some(ref sb) = body.section_b_fields {
+        updates.insert("section_b_fields", json!(sb));
+    }
+    if let Some(ref sec) = body.sections {
+        updates.insert("sections", json!(sec));
+    }
     db::set_fields(
         &st.db,
         "qa_forms",
         as_doc(json!( { "id": &form_id })),
-        as_doc(json!( {
-            "name": &body.name,
-            "description": &body.description,
-            "channel": &body.channel,
-            "criteria": criteria_values(&body.criteria),
-            "version": version,
-            "updated_at": now(),
-        })),
+        updates,
     )
     .await?;
     Ok(Json(

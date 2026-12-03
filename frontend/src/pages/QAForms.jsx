@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus, Trash2, Pencil, History, RotateCcw, Search, ExternalLink } from "lucide-react";
+import { Plus, Trash2, Pencil, History, RotateCcw, Search, ExternalLink, ClipboardCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { useApi, errMsg } from "@/lib/api";
 import { useMe } from "@/context/MeContext";
 import { Field, NativeSelect, PageHeader } from "@/components/common";
+import GenericAuditFormModal from "@/components/GenericAuditFormModal";
 
 const blankCrit = () => ({ name: "", description: "", weight: 1, type: "scale", auto_fail: false });
 const CH = [
@@ -229,6 +230,16 @@ function FormEditor({ form, onClose, onSaved }) {
             </Field>
           </div>
           <div>
+            <Field label="Client / Process">
+              <Input
+                value={f.client_name || ""}
+                onChange={(e) => setF({ ...f, client_name: e.target.value })}
+                placeholder="e.g. Any Client"
+                className="bg-white border-slate-200 focus:ring-2 focus:ring-[#1B3F94]"
+              />
+            </Field>
+          </div>
+          <div>
             <Field label="Process Name">
               <Input
                 value={f.process_name || ""}
@@ -293,6 +304,7 @@ export default function QAForms() {
   const [forms, setForms] = useState([]);
   const [editing, setEditing] = useState(null);
   const [history, setHistory] = useState(null);
+  const [runAuditForm, setRunAuditForm] = useState(null);
   const [search, setSearch] = useState("");
   const [channelFilter, setChannelFilter] = useState("");
 
@@ -471,16 +483,27 @@ export default function QAForms() {
               </div>
 
               {/* Card Footer */}
-              <div className="mt-6 pt-3 border-t border-slate-100 flex items-center justify-between">
+              <div className="mt-6 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-400">
                   Total Weight: <strong>{f.criteria.reduce((acc, c) => acc + (c.weight || 1), 0).toFixed(1)}</strong>
                 </span>
-                <Link
-                  to="/qa-operations"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B3F94] hover:underline"
-                >
-                  View Audits in QA Operations <ExternalLink className="h-3 w-3" />
-                </Link>
+                <div className="flex items-center gap-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs border-[#1B3F94]/30 text-[#1B3F94] hover:bg-[#1B3F94]/5"
+                    onClick={() => setRunAuditForm(f)}
+                  >
+                    <ClipboardCheck className="mr-1.5 h-3.5 w-3.5" />
+                    Run Audit
+                  </Button>
+                  <Link
+                    to="/qa-operations"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#1B3F94] hover:underline"
+                  >
+                    View Audits <ExternalLink className="h-3 w-3" />
+                  </Link>
+                </div>
               </div>
             </div>
           );
@@ -489,6 +512,14 @@ export default function QAForms() {
 
       {editing && <FormEditor form={editing} onClose={() => setEditing(null)} onSaved={load} />}
       {history && <VersionHistory form={history} onClose={() => setHistory(null)} onRestored={load} />}
+      {runAuditForm && (
+        <GenericAuditFormModal
+          open
+          onClose={() => setRunAuditForm(null)}
+          forms={forms}
+          initialFormId={runAuditForm.id}
+        />
+      )}
     </div>
   );
 }

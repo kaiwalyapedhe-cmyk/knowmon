@@ -103,8 +103,14 @@ const TRANSMON_COLUMNS: [&str; 74] = [
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/qa-ops/transmon/metadata", get(get_metadata))
-        .route("/qa-ops/transmon/audits", get(list_audits))
-        .route("/qa-ops/transmon/audits/:audit_id", get(get_audit_detail))
+        .route(
+            "/qa-ops/transmon/audits",
+            get(list_audits).post(create_audit),
+        )
+        .route(
+            "/qa-ops/transmon/audits/:audit_id",
+            get(get_audit_detail).put(update_audit),
+        )
         .route("/qa-ops/transmon/import", post(import_records))
         .route("/qa-ops/transmon/export", get(export_records))
         .route(
@@ -276,10 +282,20 @@ async fn collect_evaluators(st: &AppState) -> ApiResult<Vec<Value>> {
 async fn get_metadata(State(st): State<AppState>, Staff(_m): Staff) -> ApiResult<Json<Value>> {
     let forms = db::distinct(&st.db, "transmon_audits", "Form Id", Document::new()).await?;
     let procs = db::distinct(&st.db, "transmon_audits", "process_name", Document::new()).await?;
+    let qa_forms = db::find(&st.db, "qa_forms", DbQuery::new(Document::new()).limit(500)).await?;
     let mut proc_set: HashSet<String> = HashSet::from(["SM FORM".to_string()]);
     for v in forms.into_iter().chain(procs) {
         if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
             proc_set.insert(s.to_string());
+        }
+    }
+    for f in &qa_forms {
+        let pname = doc_str(f, "process_name");
+        let fname = doc_str(f, "name");
+        if !pname.is_empty() {
+            proc_set.insert(pname);
+        } else if !fname.is_empty() {
+            proc_set.insert(fname);
         }
     }
     let mut all_processes: Vec<String> = proc_set.into_iter().collect();
@@ -288,6 +304,7 @@ async fn get_metadata(State(st): State<AppState>, Staff(_m): Staff) -> ApiResult
 
     Ok(Json(json!({
         "processes": all_processes,
+        "forms": qa_forms,
         "evaluators": evaluators,
         "years": ["2026", "2025", "2024"],
         "months": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
@@ -444,6 +461,75 @@ async fn get_audit_detail(
     )
     .await?
     .ok_or_else(|| AppError::not_found("Audit record not found"))?;
+    Ok(Json(doc))
+}
+
+fn build_audit_doc(
+    mut raw: Map<String, Value>,
+    actor_name: &str,
+    existing_id: Option<&str>,
+) -> Document {
+    let section_answers = raw.remove("section_answers");
+    let section_b = raw.remove("section_b");
+    let form_id = non_empty_or(&raw, &["Form Id", "form_id"], "GENERIC".into());
+    if let Some(id) = existing_id {
+        raw.insert("Audit Id".into(), json!(id));
+        raw.insert("id".into(), json!(id));
+    } else if pick_non_empty(&raw, &["Audit Id", "audit_id"]).is_empty() {
+        let short = &new_id()[..8];
+        let gen_id = format!("{form_id}-{short}");
+        raw.insert("Audit Id".into(), json!(gen_id));
+    }
+    if pick_non_empty(&raw, &["Created By"]).is_empty() && !actor_name.is_empty() {
+        raw.insert("Created By".into(), json!(actor_name));
+    }
+    let mut doc = parse_transmon_row(raw);
+    if let Some(sa) = section_answers {
+        doc.insert("section_answers", sa);
+    }
+    if let Some(sb) = section_b {
+        doc.insert("section_b", sb);
+    }
+    doc
+}
+
+async fn create_audit(
+    State(st): State<AppState>,
+    Qa(m): Qa,
+    Json(raw): Json<Map<String, Value>>,
+) -> ApiResult<Json<Document>> {
+    let actor = doc_str(&m, "name");
+    let mut doc = build_audit_doc(raw, &actor, None);
+    doc.insert("created_at", json!(now()));
+    doc.insert("updated_at", json!(now()));
+    db::insert(&st.db, "transmon_audits", doc.clone()).await?;
+    Ok(Json(doc))
+}
+
+async fn update_audit(
+    State(st): State<AppState>,
+    Qa(m): Qa,
+    Path(audit_id): Path<String>,
+    Json(raw): Json<Map<String, Value>>,
+) -> ApiResult<Json<Document>> {
+    let existing = db::find_one(
+        &st.db,
+        "transmon_audits",
+        as_doc(json!({ "$or": [{ "Audit Id": &audit_id }, { "id": &audit_id }] })),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Audit record not found"))?;
+    let key_id = doc_str(&existing, "id");
+    let actor = doc_str(&m, "name");
+    let mut doc = build_audit_doc(raw, &actor, Some(&key_id));
+    doc.insert("updated_at", json!(now()));
+    db::set_fields(
+        &st.db,
+        "transmon_audits",
+        as_doc(json!({ "id": &key_id })),
+        doc.clone(),
+    )
+    .await?;
     Ok(Json(doc))
 }
 
