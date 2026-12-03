@@ -36,7 +36,7 @@
    MINIO_ROOT_USER=knowmon_minio
    MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
    LDAP_JWT_SECRET=$(openssl rand -hex 32)
-   CORS_ORIGINS=https://knowmon.jswshakti.in,http://localhost:3005
+   CORS_ORIGINS=https://qa.company.com,http://localhost:3005
    DEV_LOGIN=false
    SEED_DEMO_DATA=false
    EOF
