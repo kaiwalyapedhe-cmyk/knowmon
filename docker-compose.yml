@@ -115,14 +115,14 @@ services:
     container_name: knowmon-frontend
     restart: unless-stopped
     ports:
-      - "${FRONTEND_PORT:-3005}:80"
+      - "${FRONTEND_PORT:-3005}:8080"
     depends_on:
       backend:
         condition: service_healthy
     networks:
       - knowmon-internal
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1/"]
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8080/"]
       interval: 15s
       timeout: 5s
       retries: 3

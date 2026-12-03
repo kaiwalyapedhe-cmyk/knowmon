@@ -360,32 +360,37 @@ class PostgresAggregationCursor:
 
 class PostgresCollection:
     def __init__(self, db: "PostgresDatabase", name: str):
+        if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+            raise ValueError(f"Invalid collection name: {name!r}")
         self.db = db
         self.name = name
         self.table_name = f"col_{name}"
         self._table_ensured = False
+
+    def _sql(self, template: str) -> str:
+        return template.replace("__TABLE__", self.table_name).replace("__NAME__", self.name)
 
     async def _ensure_table(self):
         if self._table_ensured:
             return
         pool = await self.db.get_pool()
         async with pool.acquire() as conn:
-            await conn.execute(f"""
-                CREATE TABLE IF NOT EXISTS {self.table_name} (
+            await conn.execute(self._sql("""
+                CREATE TABLE IF NOT EXISTS __TABLE__ (
                     id TEXT PRIMARY KEY,
                     data JSONB NOT NULL,
                     created_at TIMESTAMPTZ DEFAULT NOW(),
                     updated_at TIMESTAMPTZ DEFAULT NOW()
                 );
-                CREATE INDEX IF NOT EXISTS idx_{self.name}_data ON {self.table_name} USING gin(data);
-            """)
+                CREATE INDEX IF NOT EXISTS idx___NAME___data ON __TABLE__ USING gin(data);
+            """))
         self._table_ensured = True
 
     async def _fetch_all_docs(self) -> List[Dict[str, Any]]:
         await self._ensure_table()
         pool = await self.db.get_pool()
         async with pool.acquire() as conn:
-            rows = await conn.fetch(f"SELECT id, data FROM {self.table_name}")
+            rows = await conn.fetch(self._sql("SELECT id, data FROM __TABLE__"))
             res = []
             for r in rows:
                 doc = json.loads(r["data"])
@@ -422,7 +427,7 @@ class PostgresCollection:
         pool = await self.db.get_pool()
         async with pool.acquire() as conn:
             async with conn.transaction():
-                rows = await conn.fetch(f"SELECT id, data FROM {self.table_name}")
+                rows = await conn.fetch(self._sql("SELECT id, data FROM __TABLE__"))
                 matched_row = None
                 matched_doc = None
 
@@ -442,7 +447,7 @@ class PostgresCollection:
                     matched_doc.setdefault("_id", matched_row["id"])
                     payload = json.dumps(matched_doc, default=_json_serializer)
                     await conn.execute(
-                        f"UPDATE {self.table_name} SET data = $1::jsonb, updated_at = NOW() WHERE id = $2",
+                        self._sql("UPDATE __TABLE__ SET data = $1::jsonb, updated_at = NOW() WHERE id = $2"),
                         payload, matched_row["id"],
                     )
                     return matched_doc if return_document == ReturnDocument.AFTER else before_doc
@@ -458,7 +463,7 @@ class PostgresCollection:
                     new_doc["_id"] = doc_id
                     payload = json.dumps(new_doc, default=_json_serializer)
                     await conn.execute(
-                        f"INSERT INTO {self.table_name} (id, data, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())",
+                        self._sql("INSERT INTO __TABLE__ (id, data, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())"),
                         doc_id, payload,
                     )
                     return new_doc
@@ -478,11 +483,11 @@ class PostgresCollection:
         pool = await self.db.get_pool()
         async with pool.acquire() as conn:
             await conn.execute(
-                f"""
-                INSERT INTO {self.table_name} (id, data, created_at, updated_at)
+                self._sql("""
+                INSERT INTO __TABLE__ (id, data, created_at, updated_at)
                 VALUES ($1, $2::jsonb, NOW(), NOW())
                 ON CONFLICT (id) DO UPDATE SET data = $2::jsonb, updated_at = NOW()
-                """,
+                """),
                 doc_id, payload,
             )
         return InsertOneResult(doc_id)
@@ -503,11 +508,11 @@ class PostgresCollection:
                     ids.append(doc_id)
                     payload = json.dumps(d, default=_json_serializer)
                     await conn.execute(
-                        f"""
-                        INSERT INTO {self.table_name} (id, data, created_at, updated_at)
+                        self._sql("""
+                        INSERT INTO __TABLE__ (id, data, created_at, updated_at)
                         VALUES ($1, $2::jsonb, NOW(), NOW())
                         ON CONFLICT (id) DO UPDATE SET data = $2::jsonb, updated_at = NOW()
-                        """,
+                        """),
                         doc_id, payload,
                     )
         return InsertManyResult(ids)
@@ -517,7 +522,7 @@ class PostgresCollection:
         pool = await self.db.get_pool()
         async with pool.acquire() as conn:
             async with conn.transaction():
-                rows = await conn.fetch(f"SELECT id, data FROM {self.table_name}")
+                rows = await conn.fetch(self._sql("SELECT id, data FROM __TABLE__"))
                 for r in rows:
                     doc = json.loads(r["data"])
                     doc.setdefault("id", r["id"])
@@ -528,7 +533,7 @@ class PostgresCollection:
                         doc.setdefault("_id", r["id"])
                         payload = json.dumps(doc, default=_json_serializer)
                         await conn.execute(
-                            f"UPDATE {self.table_name} SET data = $1::jsonb, updated_at = NOW() WHERE id = $2",
+                            self._sql("UPDATE __TABLE__ SET data = $1::jsonb, updated_at = NOW() WHERE id = $2"),
                             payload, r["id"],
                         )
                         return UpdateResult(matched_count=1, modified_count=1)
@@ -544,7 +549,7 @@ class PostgresCollection:
                     new_doc["_id"] = doc_id
                     payload = json.dumps(new_doc, default=_json_serializer)
                     await conn.execute(
-                        f"INSERT INTO {self.table_name} (id, data, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())",
+                        self._sql("INSERT INTO __TABLE__ (id, data, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())"),
                         doc_id, payload,
                     )
                     return UpdateResult(matched_count=0, modified_count=0, upserted_id=doc_id)
@@ -557,7 +562,7 @@ class PostgresCollection:
         pool = await self.db.get_pool()
         async with pool.acquire() as conn:
             async with conn.transaction():
-                rows = await conn.fetch(f"SELECT id, data FROM {self.table_name}")
+                rows = await conn.fetch(self._sql("SELECT id, data FROM __TABLE__"))
                 for r in rows:
                     doc = json.loads(r["data"])
                     doc.setdefault("id", r["id"])
@@ -569,7 +574,7 @@ class PostgresCollection:
                         doc.setdefault("_id", r["id"])
                         payload = json.dumps(doc, default=_json_serializer)
                         await conn.execute(
-                            f"UPDATE {self.table_name} SET data = $1::jsonb, updated_at = NOW() WHERE id = $2",
+                            self._sql("UPDATE __TABLE__ SET data = $1::jsonb, updated_at = NOW() WHERE id = $2"),
                             payload, r["id"],
                         )
                         modified += 1
@@ -585,7 +590,7 @@ class PostgresCollection:
                     new_doc["_id"] = doc_id
                     payload = json.dumps(new_doc, default=_json_serializer)
                     await conn.execute(
-                        f"INSERT INTO {self.table_name} (id, data, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())",
+                        self._sql("INSERT INTO __TABLE__ (id, data, created_at, updated_at) VALUES ($1, $2::jsonb, NOW(), NOW())"),
                         doc_id, payload,
                     )
                     return UpdateResult(matched_count=0, modified_count=0, upserted_id=doc_id)
@@ -596,13 +601,13 @@ class PostgresCollection:
         await self._ensure_table()
         pool = await self.db.get_pool()
         async with pool.acquire() as conn:
-            rows = await conn.fetch(f"SELECT id, data FROM {self.table_name}")
+            rows = await conn.fetch(self._sql("SELECT id, data FROM __TABLE__"))
             for r in rows:
                 doc = json.loads(r["data"])
                 doc.setdefault("id", r["id"])
                 doc.setdefault("_id", r["id"])
                 if _matches_filter(doc, flt):
-                    await conn.execute(f"DELETE FROM {self.table_name} WHERE id = $1", r["id"])
+                    await conn.execute(self._sql("DELETE FROM __TABLE__ WHERE id = $1"), r["id"])
                     return DeleteResult(deleted_count=1)
         return DeleteResult(deleted_count=0)
 
@@ -612,13 +617,13 @@ class PostgresCollection:
         count = 0
         async with pool.acquire() as conn:
             async with conn.transaction():
-                rows = await conn.fetch(f"SELECT id, data FROM {self.table_name}")
+                rows = await conn.fetch(self._sql("SELECT id, data FROM __TABLE__"))
                 for r in rows:
                     doc = json.loads(r["data"])
                     doc.setdefault("id", r["id"])
                     doc.setdefault("_id", r["id"])
                     if _matches_filter(doc, flt):
-                        await conn.execute(f"DELETE FROM {self.table_name} WHERE id = $1", r["id"])
+                        await conn.execute(self._sql("DELETE FROM __TABLE__ WHERE id = $1"), r["id"])
                         count += 1
         return DeleteResult(deleted_count=count)
 

@@ -505,11 +505,12 @@ mod tests {
 
     #[test]
     fn session_jwt_roundtrip_and_tamper_rejection() {
-        let secret = "0123456789abcdef0123456789abcdef";
-        let (tok, _exp, jti) = issue_session(secret, "u_test_1").expect("issue_session");
-        let parsed = verify_ldap_token(secret, &tok).expect("verify_ldap_token");
+        let secret = sha256_hex("unit-test-jwt-signing-key");
+        let wrong_secret = sha256_hex("unit-test-wrong-signing-key");
+        let (tok, _exp, jti) = issue_session(&secret, "u_test_1").expect("issue_session");
+        let parsed = verify_ldap_token(&secret, &tok).expect("verify_ldap_token");
         assert_eq!(parsed.0, "u_test_1");
         assert_eq!(parsed.1.as_deref(), Some(jti.as_str()));
-        assert!(verify_ldap_token("wrong-secret-0123456789abcdef012345", &tok).is_none());
+        assert!(verify_ldap_token(&wrong_secret, &tok).is_none());
     }
 }

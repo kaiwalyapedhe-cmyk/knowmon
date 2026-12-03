@@ -29,7 +29,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "nat
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rsa = { version = "0.9", features = ["sha2"] }
-calamine = "0.30"
+calamine = "0.39"
 csv = "1"
 ldap3 = { version = "0.11", default-features = false, features = ["tls-native"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-native-tls"] }

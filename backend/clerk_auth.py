@@ -3,6 +3,7 @@ are set: /api/clerk/config for the frontend, the /api/__clerk production relay
 (zero DNS per app), and the require_user dependency for protected routes."""
 
 import os
+import re
 from functools import lru_cache
 
 import jwt
@@ -67,9 +68,10 @@ async def clerk_proxy(path: str, request: Request):
     """Relay Clerk's Frontend API through this app's own domain."""
     if not _is_production():
         raise HTTPException(status_code=404)
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host", "")).split(",")[0].strip()
+    safe_host = raw_host if re.fullmatch(r"[A-Za-z0-9.-]+(:[0-9]+)?", raw_host) else "localhost"
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS}
-    headers["Clerk-Proxy-Url"] = f"https://{host.split(',')[0].strip()}{PROXY_PATH}"
+    headers["Clerk-Proxy-Url"] = f"https://{safe_host}{PROXY_PATH}"
     headers["Clerk-Secret-Key"] = _secret_key()
     headers["X-Forwarded-For"] = _client_ip(request)
     headers["Accept-Encoding"] = "gzip"  # requests cannot decode brotli

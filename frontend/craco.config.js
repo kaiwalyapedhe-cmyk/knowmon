@@ -185,7 +185,8 @@ if (emergentOverlay) {
   const overlayFailed = (site, err) => {
     overlay = undefined;
     console.warn(
-      `[emergent-overlay] ${site} failed — overlay disabled:`,
+      "[emergent-overlay] %s failed — overlay disabled:",
+      site,
       err instanceof Error ? err.message : err,
     );
   };

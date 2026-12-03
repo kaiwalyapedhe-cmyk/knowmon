@@ -4,6 +4,7 @@ import socketserver
 import sys
 import urllib.request
 import urllib.error
+import urllib.parse
 
 PORT = int(os.environ.get("PORT", 3005))
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://127.0.0.1:8050")
@@ -21,13 +22,17 @@ class SPAHandler(http.server.SimpleHTTPRequestHandler):
         content_length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_length) if content_length > 0 else None
 
+        parsed = urllib.parse.urlsplit(target_url)
+        if parsed.scheme not in ("http", "https"):
+            self.send_error(400, "Invalid upstream scheme")
+            return
         req = urllib.request.Request(target_url, data=body, method=self.command)
         for key, val in self.headers.items():
             if key.lower() not in ("host", "content-length"):
                 req.add_header(key, val)
 
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:  # nosemgrep
                 resp_data = resp.read()
                 self.send_response(resp.status)
                 for k, v in resp.headers.items():

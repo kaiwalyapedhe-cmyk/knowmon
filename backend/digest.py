@@ -19,8 +19,10 @@ digest_router = APIRouter(prefix="/api")
 
 
 def _base_url(request: Request) -> str:
-    host = (request.headers.get("x-forwarded-host") or request.headers.get("host", "")).split(",")[0].strip()
-    proto = (request.headers.get("x-forwarded-proto") or "https").split(",")[0].strip()
+    raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host", "")).split(",")[0].strip()
+    raw_proto = (request.headers.get("x-forwarded-proto") or "https").split(",")[0].strip().lower()
+    proto = "https" if raw_proto == "https" else "http"
+    host = html.escape(raw_host)
     return f"{proto}://{host}"
 
 

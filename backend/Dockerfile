@@ -23,6 +23,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy backend source code and local modules
 COPY . /app/
 
+RUN groupadd -g 10001 appgroup && useradd -u 10001 -g appgroup -m -s /sbin/nologin appuser \
+    && chown -R appuser:appgroup /app
+
+USER appuser
+
 # Expose default backend port
 EXPOSE 8050
 

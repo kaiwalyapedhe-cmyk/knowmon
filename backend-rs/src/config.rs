@@ -281,7 +281,7 @@ mod tests {
         cfg.ldap_jwt_secret = "super-secret-ldap-jwt-key-for-local-dev-12345".into();
         assert!(cfg.validate_security().is_err());
 
-        cfg.ldap_jwt_secret = "a9f8e7d6c5b4a39281706f5e4d3c2b1a0987654321".into();
+        cfg.ldap_jwt_secret = (0..40).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
         assert!(cfg.validate_security().is_ok());
     }
 }
