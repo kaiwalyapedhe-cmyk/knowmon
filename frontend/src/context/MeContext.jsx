@@ -2,7 +2,21 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { useApi, errMsg, ldapToken, setLdapToken } from "@/lib/api";
 
 const MeContext = createContext(null);
-const STAFF = ["admin", "qa_auditor", "team_lead"];
+const ADMIN_ROLES = ["super_admin", "org_admin", "admin", "client_admin"];
+const QA_ROLES = ["super_admin", "org_admin", "admin", "qa_manager", "qa_auditor"];
+const STAFF = [
+  "super_admin",
+  "org_admin",
+  "admin",
+  "client_admin",
+  "ops_manager",
+  "qa_manager",
+  "qa_auditor",
+  "team_lead",
+  "trainer",
+  "knowledge_manager",
+  "auditor",
+];
 
 export function MeProvider({ children }) {
   const api = useApi();
@@ -19,11 +33,24 @@ export function MeProvider({ children }) {
   const value = {
     me,
     isStaff: STAFF.includes(me.role),
-    isQA: ["admin", "qa_auditor"].includes(me.role),
-    isAdmin: me.role === "admin",
+    isQA: QA_ROLES.includes(me.role),
+    isAdmin: ADMIN_ROLES.includes(me.role),
   };
   return <MeContext.Provider value={value}>{children}</MeContext.Provider>;
 }
 
 export const useMe = () => useContext(MeContext);
-export const ROLE_LABELS = { admin: "Admin", qa_auditor: "QA Auditor", team_lead: "Team Lead", agent: "Agent" };
+export const ROLE_LABELS = {
+  super_admin: "Super Admin",
+  org_admin: "Org Admin",
+  admin: "Admin",
+  client_admin: "Client Admin",
+  ops_manager: "Ops Manager",
+  qa_manager: "QA Manager",
+  qa_auditor: "QA Auditor",
+  team_lead: "Team Lead",
+  trainer: "Trainer",
+  knowledge_manager: "Knowledge Manager",
+  auditor: "Auditor",
+  agent: "Agent",
+};
