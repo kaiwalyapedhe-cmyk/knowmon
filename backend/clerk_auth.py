@@ -69,9 +69,10 @@ async def clerk_proxy(path: str, request: Request):
     if not _is_production():
         raise HTTPException(status_code=404)
     raw_host = (request.headers.get("x-forwarded-host") or request.headers.get("host", "")).split(",")[0].strip()
-    safe_host = raw_host if re.fullmatch(r"[A-Za-z0-9.-]+(:[0-9]+)?", raw_host) else "localhost"
+    allowed_hosts = {h.strip() for h in os.environ.get("ALLOWED_HOSTS", "").split(",") if h.strip()}
+    safe_host = next((h for h in allowed_hosts if h == raw_host), "localhost")
     headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP_HEADERS}
-    headers["Clerk-Proxy-Url"] = f"https://{safe_host}{PROXY_PATH}"
+    headers["Clerk-Proxy-Url"] = "https://" + safe_host + PROXY_PATH
     headers["Clerk-Secret-Key"] = _secret_key()
     headers["X-Forwarded-For"] = _client_ip(request)
     headers["Accept-Encoding"] = "gzip"  # requests cannot decode brotli
