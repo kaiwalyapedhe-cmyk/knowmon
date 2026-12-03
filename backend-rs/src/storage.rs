@@ -2,8 +2,8 @@
 
 use crate::error::ApiResult;
 use crate::state::AppState;
-use serde_json::json;
 use crate::util::{as_doc, Document};
+use serde_json::json;
 
 async fn storage_key(state: &AppState, force: bool) -> String {
     if !force {
@@ -25,7 +25,10 @@ async fn storage_key(state: &AppState, force: bool) -> String {
             "local_dev_storage_key".to_string()
         }
         Ok(resp) => {
-            tracing::error!("storage init failed ({}); using local_dev_storage_key", resp.status());
+            tracing::error!(
+                "storage init failed ({}); using local_dev_storage_key",
+                resp.status()
+            );
             "local_dev_storage_key".to_string()
         }
         Err(err) => {
@@ -86,5 +89,7 @@ pub async fn get_object(state: &AppState, full_path: &str) -> ApiResult<(Vec<u8>
         let bytes = resp.bytes().await?.to_vec();
         return Ok((bytes, ctype));
     }
-    Err(crate::error::AppError::upstream("Recording is temporarily unavailable"))
+    Err(crate::error::AppError::upstream(
+        "Recording is temporarily unavailable",
+    ))
 }

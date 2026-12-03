@@ -7,26 +7,35 @@ use crate::error::{ApiResult, AppError};
 use crate::models::*;
 use crate::state::AppState;
 use crate::util::*;
+use crate::util::{as_doc, Document};
 use axum::extract::{Path, State};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
-use crate::util::{Document, as_doc};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/trees", get(list_trees).post(create_tree))
         .route("/trees/generate", post(generate_tree))
-        .route("/trees/:tid", get(get_tree).put(update_tree).delete(delete_tree))
+        .route(
+            "/trees/:tid",
+            get(get_tree).put(update_tree).delete(delete_tree),
+        )
         .route("/trees/:tid/run", post(run_tree))
         .route("/courses", get(list_courses).post(create_course))
         .route("/courses/generate-quiz", post(gen_quiz))
-        .route("/courses/:cid", get(get_course).put(update_course).delete(delete_course))
+        .route(
+            "/courses/:cid",
+            get(get_course).put(update_course).delete(delete_course),
+        )
         .route("/courses/:cid/attempt", post(attempt))
         .route("/attempts", get(attempts))
         .route("/coaching", get(list_coaching).post(create_coaching))
-        .route("/coaching/:cid", put(update_coaching).delete(delete_coaching))
+        .route(
+            "/coaching/:cid",
+            put(update_coaching).delete(delete_coaching),
+        )
         .route("/coaching/:cid/items/:idx", patch(toggle_item))
         .route("/dashboard", get(dashboard))
 }
@@ -75,14 +84,21 @@ async fn list_trees(State(st): State<AppState>) -> ApiResult<Json<Vec<Document>>
         db::find(
             &st.db,
             "trees",
-            DbQuery::new(Document::new()).sort(as_doc(json!( { "created_at": -1 }))).limit(300),
+            DbQuery::new(Document::new())
+                .sort(as_doc(json!( { "created_at": -1 })))
+                .limit(300),
         )
         .await?,
     ))
 }
 
-async fn get_tree(State(st): State<AppState>, Path(tid): Path<String>) -> ApiResult<Json<Document>> {
-    Ok(Json(db::get_or_404(&st.db, "trees", as_doc(json!( { "id": &tid }))).await?))
+async fn get_tree(
+    State(st): State<AppState>,
+    Path(tid): Path<String>,
+) -> ApiResult<Json<Document>> {
+    Ok(Json(
+        db::get_or_404(&st.db, "trees", as_doc(json!( { "id": &tid }))).await?,
+    ))
 }
 
 async fn create_tree(
@@ -108,11 +124,23 @@ async fn update_tree(
 ) -> ApiResult<Json<Document>> {
     db::get_or_404(&st.db, "trees", as_doc(json!( { "id": &tid }))).await?;
     validate_tree(&body)?;
-    db::set_fields(&st.db, "trees", as_doc(json!( { "id": &tid })), tree_doc(&body)).await?;
-    Ok(Json(db::get_or_404(&st.db, "trees", as_doc(json!( { "id": &tid }))).await?))
+    db::set_fields(
+        &st.db,
+        "trees",
+        as_doc(json!( { "id": &tid })),
+        tree_doc(&body),
+    )
+    .await?;
+    Ok(Json(
+        db::get_or_404(&st.db, "trees", as_doc(json!( { "id": &tid }))).await?,
+    ))
 }
 
-async fn delete_tree(State(st): State<AppState>, Staff(_m): Staff, Path(tid): Path<String>) -> ApiResult<Json<Value>> {
+async fn delete_tree(
+    State(st): State<AppState>,
+    Staff(_m): Staff,
+    Path(tid): Path<String>,
+) -> ApiResult<Json<Value>> {
     if db::delete_one(&st.db, "trees", as_doc(json!( { "id": &tid }))).await? == 0 {
         return Err(crate::error::not_found());
     }
@@ -141,7 +169,12 @@ async fn generate_tree(
     }
     let generated = ai::generate_tree(&st, &body.title, &body.sop)
         .await
-        .map_err(|e| AppError::upstream(format!("AI could not build the tree: {}", e.detail.chars().take(120).collect::<String>())))?;
+        .map_err(|e| {
+            AppError::upstream(format!(
+                "AI could not build the tree: {}",
+                e.detail.chars().take(120).collect::<String>()
+            ))
+        })?;
     let tree: TreeIn = serde_json::from_value(Value::from(as_doc(json!({
         "title": body.title,
         "description": "Generated from SOP",
@@ -199,14 +232,24 @@ fn hide_answers(course: &Document, member: &Document) -> Document {
     out
 }
 
-async fn list_courses(State(st): State<AppState>, Member(m): Member) -> ApiResult<Json<Vec<Value>>> {
+async fn list_courses(
+    State(st): State<AppState>,
+    Member(m): Member,
+) -> ApiResult<Json<Vec<Value>>> {
     let courses = db::find(
         &st.db,
         "courses",
-        DbQuery::new(Document::new()).sort(as_doc(json!( { "created_at": -1 }))).limit(300),
+        DbQuery::new(Document::new())
+            .sort(as_doc(json!( { "created_at": -1 })))
+            .limit(300),
     )
     .await?;
-    let mine = db::find(&st.db, "attempts", DbQuery::new(as_doc(json!( { "user_id": doc_str(&m, "user_id") }))).limit(5000)).await?;
+    let mine = db::find(
+        &st.db,
+        "attempts",
+        DbQuery::new(as_doc(json!( { "user_id": doc_str(&m, "user_id") }))).limit(5000),
+    )
+    .await?;
     let mut best: HashMap<String, i64> = HashMap::new();
     for a in mine {
         let course_id = doc_str(&a, "course_id");
@@ -230,7 +273,11 @@ async fn list_courses(State(st): State<AppState>, Member(m): Member) -> ApiResul
     ))
 }
 
-async fn get_course(State(st): State<AppState>, Member(m): Member, Path(cid): Path<String>) -> ApiResult<Json<Document>> {
+async fn get_course(
+    State(st): State<AppState>,
+    Member(m): Member,
+    Path(cid): Path<String>,
+) -> ApiResult<Json<Document>> {
     let course = db::get_or_404(&st.db, "courses", as_doc(json!( { "id": &cid }))).await?;
     Ok(Json(hide_answers(&course, &m)))
 }
@@ -255,7 +302,9 @@ fn validate_quiz(quiz: &[QuizQ]) -> ApiResult<()> {
             return Err(AppError::bad("Every question needs at least two options"));
         }
         if q.answer_index < 0 || q.answer_index as usize >= q.options.len() {
-            return Err(AppError::bad("answer_index must point to one of the options"));
+            return Err(AppError::bad(
+                "answer_index must point to one of the options",
+            ));
         }
     }
     Ok(())
@@ -269,18 +318,34 @@ async fn update_course(
 ) -> ApiResult<Json<Document>> {
     db::get_or_404(&st.db, "courses", as_doc(json!( { "id": &cid }))).await?;
     validate_quiz(&body.quiz)?;
-    db::set_fields(&st.db, "courses", as_doc(json!( { "id": &cid })), course_doc(&body)).await?;
-    Ok(Json(db::get_or_404(&st.db, "courses", as_doc(json!( { "id": &cid }))).await?))
+    db::set_fields(
+        &st.db,
+        "courses",
+        as_doc(json!( { "id": &cid })),
+        course_doc(&body),
+    )
+    .await?;
+    Ok(Json(
+        db::get_or_404(&st.db, "courses", as_doc(json!( { "id": &cid }))).await?,
+    ))
 }
 
-async fn delete_course(State(st): State<AppState>, Staff(_m): Staff, Path(cid): Path<String>) -> ApiResult<Json<Value>> {
+async fn delete_course(
+    State(st): State<AppState>,
+    Staff(_m): Staff,
+    Path(cid): Path<String>,
+) -> ApiResult<Json<Value>> {
     if db::delete_one(&st.db, "courses", as_doc(json!( { "id": &cid }))).await? == 0 {
         return Err(crate::error::not_found());
     }
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn gen_quiz(State(st): State<AppState>, Staff(_m): Staff, Json(body): Json<GenQuizIn>) -> ApiResult<Json<Vec<Value>>> {
+async fn gen_quiz(
+    State(st): State<AppState>,
+    Staff(_m): Staff,
+    Json(body): Json<GenQuizIn>,
+) -> ApiResult<Json<Vec<Value>>> {
     if body.content.trim().len() < 20 {
         return Err(AppError::bad("Paste at least 20 characters of material"));
     }
@@ -289,7 +354,12 @@ async fn gen_quiz(State(st): State<AppState>, Staff(_m): Staff, Json(body): Json
     }
     let questions = ai::generate_quiz(&st, &body.content, body.count)
         .await
-        .map_err(|e| AppError::upstream(format!("AI could not create the quiz: {}", e.detail.chars().take(120).collect::<String>())))?;
+        .map_err(|e| {
+            AppError::upstream(format!(
+                "AI could not create the quiz: {}",
+                e.detail.chars().take(120).collect::<String>()
+            ))
+        })?;
     Ok(Json(questions))
 }
 
@@ -321,7 +391,11 @@ async fn attempt(
     }
     let total = quiz.len() as i64;
     let score = ((100.0 * correct as f64 / total as f64).round()) as i64;
-    let pass_mark = if course.contains_key("pass_mark") { doc_i64(&course, "pass_mark") } else { 70 };
+    let pass_mark = if course.contains_key("pass_mark") {
+        doc_i64(&course, "pass_mark")
+    } else {
+        70
+    };
     let entry = as_doc(json!( {
         "id": new_id(),
         "course_id": &cid,
@@ -355,7 +429,9 @@ async fn attempts(State(st): State<AppState>, Member(m): Member) -> ApiResult<Js
         db::find(
             &st.db,
             "attempts",
-            DbQuery::new(scope).sort(as_doc(json!( { "at": -1 }))).limit(1000),
+            DbQuery::new(scope)
+                .sort(as_doc(json!( { "at": -1 })))
+                .limit(1000),
         )
         .await?,
     ))
@@ -396,12 +472,17 @@ fn coaching_doc(body: &CoachingIn) -> Document {
     }))
 }
 
-async fn list_coaching(State(st): State<AppState>, Member(m): Member) -> ApiResult<Json<Vec<Document>>> {
+async fn list_coaching(
+    State(st): State<AppState>,
+    Member(m): Member,
+) -> ApiResult<Json<Vec<Document>>> {
     Ok(Json(
         db::find(
             &st.db,
             "coaching",
-            DbQuery::new(agent_scope(&m)).sort(as_doc(json!( { "created_at": -1 }))).limit(500),
+            DbQuery::new(agent_scope(&m))
+                .sort(as_doc(json!( { "created_at": -1 })))
+                .limit(500),
         )
         .await?,
     ))
@@ -430,8 +511,16 @@ async fn update_coaching(
 ) -> ApiResult<Json<Document>> {
     db::get_or_404(&st.db, "coaching", as_doc(json!( { "id": &cid }))).await?;
     check_agent(&st, &body.agent_id).await?;
-    db::set_fields(&st.db, "coaching", as_doc(json!( { "id": &cid })), coaching_doc(&body)).await?;
-    Ok(Json(db::get_or_404(&st.db, "coaching", as_doc(json!( { "id": &cid }))).await?))
+    db::set_fields(
+        &st.db,
+        "coaching",
+        as_doc(json!( { "id": &cid })),
+        coaching_doc(&body),
+    )
+    .await?;
+    Ok(Json(
+        db::get_or_404(&st.db, "coaching", as_doc(json!( { "id": &cid }))).await?,
+    ))
 }
 
 async fn toggle_item(
@@ -451,10 +540,16 @@ async fn toggle_item(
     let mut set = Document::new();
     set.insert(format!("action_items.{idx}.done"), body.done);
     db::set_fields(&st.db, "coaching", as_doc(json!( { "id": &cid })), set).await?;
-    Ok(Json(db::get_or_404(&st.db, "coaching", as_doc(json!( { "id": &cid }))).await?))
+    Ok(Json(
+        db::get_or_404(&st.db, "coaching", as_doc(json!( { "id": &cid }))).await?,
+    ))
 }
 
-async fn delete_coaching(State(st): State<AppState>, Staff(_m): Staff, Path(cid): Path<String>) -> ApiResult<Json<Value>> {
+async fn delete_coaching(
+    State(st): State<AppState>,
+    Staff(_m): Staff,
+    Path(cid): Path<String>,
+) -> ApiResult<Json<Value>> {
     if db::delete_one(&st.db, "coaching", as_doc(json!( { "id": &cid }))).await? == 0 {
         return Err(crate::error::not_found());
     }
@@ -463,149 +558,158 @@ async fn delete_coaching(State(st): State<AppState>, Staff(_m): Staff, Path(cid)
 
 // ---------- dashboard ----------
 
+struct DashMetrics {
+    trend: BTreeMap<String, Vec<f64>>,
+    leaderboard: Vec<Document>,
+    crit: Vec<(String, Vec<f64>)>,
+    sentiment: Vec<(String, i64)>,
+    channels: Vec<(String, i64)>,
+}
+
+fn tally_key(list: &mut Vec<(String, i64)>, key: String) {
+    match list.iter_mut().find(|(k, _)| *k == key) {
+        Some((_, c)) => *c += 1,
+        None => list.push((key, 1)),
+    }
+}
+
+fn aggregate_interactions(items: &[Document]) -> DashMetrics {
+    let mut trend: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut board: HashMap<String, (i64, Vec<f64>, i64, i64)> = HashMap::new();
+    let mut crit: Vec<(String, Vec<f64>)> = Vec::new();
+    let mut sentiment: Vec<(String, i64)> = Vec::new();
+    let mut channels: Vec<(String, i64)> = Vec::new();
+
+    for i in items {
+        trend
+            .entry(short_date(&doc_str(i, "created_at")))
+            .or_default()
+            .push(doc_f64(i, "overall_score"));
+        let entry = board
+            .entry(doc_str(i, "agent_name"))
+            .or_insert((0, Vec::new(), 0, 0));
+        entry.0 += 1;
+        entry.1.push(doc_f64(i, "overall_score"));
+        entry.2 += doc_array(i, "compliance_flags").len() as i64;
+        entry.3 += i64::from(doc_bool(i, "auto_failed"));
+        for c in doc_array(i, "criteria_results")
+            .iter()
+            .filter_map(|c| c.as_object())
+        {
+            let cname = doc_str(c, "name");
+            match crit.iter_mut().find(|(k, _)| *k == cname) {
+                Some((_, v)) => v.push(doc_f64(c, "score")),
+                None => crit.push((cname, vec![doc_f64(c, "score")])),
+            }
+        }
+        let s = doc_str(i, "sentiment");
+        tally_key(
+            &mut sentiment,
+            if s.is_empty() { "neutral".into() } else { s },
+        );
+        tally_key(&mut channels, doc_str(i, "channel"));
+    }
+    let mut leaderboard: Vec<Document> = board
+        .iter()
+        .map(|(name, (count, scores, flags, fails))| {
+            as_doc(json!({ "agent_name": name, "count": count, "avg_score": avg(scores), "flags": flags, "auto_fails": fails }))
+        })
+        .collect();
+    leaderboard.sort_by(|a, b| {
+        doc_f64(b, "avg_score")
+            .partial_cmp(&doc_f64(a, "avg_score"))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    DashMetrics {
+        trend,
+        leaderboard,
+        crit,
+        sentiment,
+        channels,
+    }
+}
+
+async fn load_top_searches(st: &AppState, m: &Document) -> ApiResult<Vec<Document>> {
+    if !is_staff(m) {
+        return Ok(Vec::new());
+    }
+    let rows = db::find(&st.db, "kb_searches", DbQuery::new(Document::new())).await?;
+    let mut tally: HashMap<String, i64> = HashMap::new();
+    for row in &rows {
+        let q = doc_str(row, "q");
+        if !q.is_empty() {
+            *tally.entry(q).or_insert(0) += 1;
+        }
+    }
+    let mut pairs: Vec<(String, i64)> = tally.into_iter().collect();
+    pairs.sort_by_key(|b| std::cmp::Reverse(b.1));
+    Ok(pairs
+        .into_iter()
+        .take(6)
+        .map(|(q, count)| as_doc(json!({ "q": q, "count": count })))
+        .collect())
+}
+
 async fn dashboard(State(st): State<AppState>, Member(m): Member) -> ApiResult<Json<Value>> {
     let scope = agent_scope(&m);
-    let mut filter = as_doc(json!( { "status": "scored" }));
+    let mut filter = as_doc(json!({ "status": "scored" }));
     for (k, v) in scope.clone() {
         filter.insert(k, v);
     }
     let items = db::find(
         &st.db,
         "interactions",
-        DbQuery::new(filter).project(as_doc(json!( { "transcript": 0 }))).limit(5000),
+        DbQuery::new(filter)
+            .project(as_doc(json!({ "transcript": 0 })))
+            .limit(5000),
     )
     .await?;
     let n = items.len();
-    let mut trend: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    let mut board: HashMap<String, (i64, Vec<f64>, i64, i64)> = HashMap::new();
-    let mut crit: Vec<(String, Vec<f64>)> = Vec::new();
-    for i in items.iter() {
-        let created = doc_str(i, "created_at");
-        trend
-            .entry(short_date(&created))
-            .or_default()
-            .push(doc_f64(i, "overall_score"));
-        let name = doc_str(i, "agent_name");
-        let entry = board.entry(name).or_insert((0, Vec::new(), 0, 0));
-        entry.0 += 1;
-        entry.1.push(doc_f64(i, "overall_score"));
-        entry.2 += doc_array(i, "compliance_flags").len() as i64;
-        entry.3 += if doc_bool(i, "auto_failed") { 1 } else { 0 };
-        for c in doc_array(i, "criteria_results").iter().filter_map(|c| c.as_object()) {
-            let name = doc_str(c, "name");
-            match crit.iter_mut().find(|(k, _)| *k == name) {
-                Some((_, v)) => v.push(doc_f64(c, "score")),
-                None => crit.push((name, vec![doc_f64(c, "score")])),
-            }
-        }
-    }
-    let mut leaderboard: Vec<Document> = board
-        .iter()
-        .map(|(name, (count, scores, flags, fails))| {
-            as_doc(json!({
-                "agent_name": name,
-                "count": count,
-                "avg_score": avg(scores),
-                "flags": flags,
-                "auto_fails": fails,
-            }))
-        })
-        .collect();
-    leaderboard.sort_by(|a, b| {
-        b.get("avg_score")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0)
-            .partial_cmp(&a.get("avg_score").and_then(|v| v.as_f64()).unwrap_or(0.0))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
+    let dm = aggregate_interactions(&items);
     let att_scope = if is_staff(&m) {
         Document::new()
     } else {
-        as_doc(json!( { "user_id": doc_str(&m, "user_id") }))
+        as_doc(json!({ "user_id": doc_str(&m, "user_id") }))
     };
     let attempts = db::find(&st.db, "attempts", DbQuery::new(att_scope).limit(5000)).await?;
-
-    let mut top_searches: Vec<Document> = Vec::new();
-    if is_staff(&m) {
-        let rows = db::find(&st.db, "kb_searches", DbQuery::new(Document::new())).await?;
-        let mut tally: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-        for row in rows.iter() {
-            let q = doc_str(row, "q");
-            if !q.is_empty() {
-                *tally.entry(q).or_insert(0) += 1;
-            }
-        }
-        let mut pairs: Vec<(String, i64)> = tally.into_iter().collect();
-        pairs.sort_by(|a, b| b.1.cmp(&a.1));
-        top_searches = pairs
-            .into_iter()
-            .take(6)
-            .map(|(q, count)| as_doc(json!({ "q": q, "count": count })))
-            .collect();
-    }
+    let top_searches = load_top_searches(&st, &m).await?;
     let top_articles = db::find(
         &st.db,
         "articles",
         DbQuery::new(Document::new())
-            .project(as_doc(json!( { "id": 1, "title": 1, "views": 1 })))
-            .sort(as_doc(json!( { "views": -1 })))
+            .project(as_doc(json!({ "id": 1, "title": 1, "views": 1 })))
+            .sort(as_doc(json!({ "views": -1 })))
             .limit(5),
     )
     .await?;
 
-    let mut coaching_scope = as_doc(json!( { "status": { "$ne": "completed" } }));
+    let mut coaching_scope = as_doc(json!({ "status": { "$ne": "completed" } }));
     if !is_staff(&m) {
         coaching_scope.insert("agent_id".to_string(), doc_str(&m, "user_id"));
     }
-    let mut counts = as_doc(json!( { "status": { "$in": ["transcribing", "scoring"] } }));
-    for (k, v) in scope.clone() {
-        counts.insert(k, v);
+    let mut counts = as_doc(json!({ "status": { "$in": ["transcribing", "scoring"] } }));
+    let mut open_disputes = as_doc(json!({ "dispute.status": "open" }));
+    for (k, v) in scope {
+        counts.insert(k.clone(), v.clone());
+        open_disputes.insert(k, v);
     }
-    let mut open_disputes_filter = as_doc(json!( { "dispute.status": "open" }));
-    for (k, v) in scope.clone() {
-        open_disputes_filter.insert(k, v);
-    }
-
-    let mut sentiment_counts: Vec<(String, i64)> = Vec::new();
-    for i in items.iter() {
-        let s = {
-            let v = doc_str(i, "sentiment");
-            if v.is_empty() { "neutral".to_string() } else { v }
-        };
-        match sentiment_counts.iter_mut().find(|(k, _)| *k == s) {
-            Some((_, c)) => *c += 1,
-            None => sentiment_counts.push((s, 1)),
-        }
-    }
-    let mut channel_counts: Vec<(String, i64)> = Vec::new();
-    for i in items.iter() {
-        let c = doc_str(i, "channel");
-        match channel_counts.iter_mut().find(|(k, _)| *k == c) {
-            Some((_, n)) => *n += 1,
-            None => channel_counts.push((c, 1)),
-        }
-    }
-
     let attempts_n = attempts.len();
     let attempt_scores: Vec<f64> = attempts.iter().map(|a| doc_f64(a, "score")).collect();
-    let passed = attempts.iter().filter(|a| doc_bool(*a, "passed")).count();
-    let mut trend_rows: Vec<Document> = trend
+    let passed = attempts.iter().filter(|a| doc_bool(a, "passed")).count();
+    let mut trend_rows: Vec<Document> = dm
+        .trend
         .iter()
         .map(|(d, s)| as_doc(json!({ "date": d, "score": avg(s) })))
         .collect();
     if trend_rows.len() > 14 {
         trend_rows = trend_rows.split_off(trend_rows.len() - 14);
     }
+    let flagged = items
+        .iter()
+        .filter(|i| !doc_array(i, "compliance_flags").is_empty() || doc_bool(i, "auto_failed"))
+        .count();
     let flag_rate = if n > 0 {
-        round1(
-            100.0
-                * items
-                    .iter()
-                    .filter(|i| !doc_array(*i, "compliance_flags").is_empty() || doc_bool(*i, "auto_failed"))
-                    .count() as f64
-                / n as f64,
-        )
+        round1(100.0 * flagged as f64 / n as f64)
     } else {
         0.0
     };
@@ -613,25 +717,20 @@ async fn dashboard(State(st): State<AppState>, Member(m): Member) -> ApiResult<J
     Ok(Json(json!({
         "kpis": {
             "avg_score": avg(&items.iter().map(|i| doc_f64(i, "overall_score")).collect::<Vec<_>>()),
-            "evaluated": n,
-            "flag_rate": flag_rate,
-            "csat": if n > 0 {
-                round2(items.iter().map(|i| doc_f64(i, "csat_predicted")).sum::<f64>() / n as f64)
-            } else { 0.0 },
+            "evaluated": n, "flag_rate": flag_rate,
+            "csat": if n > 0 { round2(items.iter().map(|i| doc_f64(i, "csat_predicted")).sum::<f64>() / n as f64) } else { 0.0 },
             "pending": db::count(&st.db, "interactions", counts).await?,
             "open_coaching": db::count(&st.db, "coaching", coaching_scope).await?,
-            "quiz_attempts": attempts_n,
-            "quiz_avg": avg(&attempt_scores),
+            "quiz_attempts": attempts_n, "quiz_avg": avg(&attempt_scores),
             "quiz_pass_rate": if attempts_n > 0 { round1(100.0 * passed as f64 / attempts_n as f64) } else { 0.0 },
             "articles": db::count(&st.db, "articles", Document::new()).await?,
-            "open_disputes": db::count(&st.db, "interactions", open_disputes_filter).await?,
+            "open_disputes": db::count(&st.db, "interactions", open_disputes).await?,
         },
-        "sentiment": sentiment_counts.iter().map(|(k, v)| as_doc(json!({ "name": k, "value": v }))).collect::<Vec<_>>(),
-        "channels": channel_counts.iter().map(|(k, v)| as_doc(json!({ "name": k, "value": v }))).collect::<Vec<_>>(),
+        "sentiment": dm.sentiment.iter().map(|(k, v)| as_doc(json!({ "name": k, "value": v }))).collect::<Vec<_>>(),
+        "channels": dm.channels.iter().map(|(k, v)| as_doc(json!({ "name": k, "value": v }))).collect::<Vec<_>>(),
         "trend": trend_rows,
-        "criteria": crit.iter().map(|(k, v)| as_doc(json!({ "name": k, "score": avg(v) }))).collect::<Vec<_>>(),
-        "leaderboard": leaderboard,
-        "top_searches": top_searches,
+        "criteria": dm.crit.iter().map(|(k, v)| as_doc(json!({ "name": k, "score": avg(v) }))).collect::<Vec<_>>(),
+        "leaderboard": dm.leaderboard, "top_searches": top_searches,
         "top_articles": top_articles.iter().map(to_json).collect::<Vec<_>>(),
     })))
 }

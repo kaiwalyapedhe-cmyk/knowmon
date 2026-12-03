@@ -31,11 +31,14 @@ pub fn escape_filter_chars(input: &str) -> String {
 }
 
 fn settings() -> LdapConnSettings {
-    LdapConnSettings::new()
-        .set_conn_timeout(Duration::from_secs(8))
+    LdapConnSettings::new().set_conn_timeout(Duration::from_secs(8))
 }
 
-async fn connect(url: &str, user: Option<&str>, password: Option<&str>) -> Result<ldap3::Ldap, String> {
+async fn connect(
+    url: &str,
+    user: Option<&str>,
+    password: Option<&str>,
+) -> Result<ldap3::Ldap, String> {
     let (conn, mut ldap) = LdapConnAsync::with_settings(settings(), url)
         .await
         .map_err(|e| format!("Connection Error: {e}"))?;
@@ -50,7 +53,11 @@ async fn connect(url: &str, user: Option<&str>, password: Option<&str>) -> Resul
     Ok(ldap)
 }
 
-fn first_attr(attrs: &std::collections::HashMap<String, Vec<String>>, names: &[&str], default: &str) -> String {
+fn first_attr(
+    attrs: &std::collections::HashMap<String, Vec<String>>,
+    names: &[&str],
+    default: &str,
+) -> String {
     for name in names {
         for (k, v) in attrs.iter() {
             if k.eq_ignore_ascii_case(name) {
@@ -79,8 +86,16 @@ fn build_filter(cfg: &LdapCfg, username: &str) -> String {
     raw.replace("{u}", &escape_filter_chars(username))
 }
 
-pub async fn authenticate(cfg: &LdapCfg, username: &str, password: &str) -> Result<Option<LdapUser>, String> {
-    if cfg.url.trim().is_empty() || cfg.base_dn.trim().is_empty() || username.is_empty() || password.is_empty() {
+pub async fn authenticate(
+    cfg: &LdapCfg,
+    username: &str,
+    password: &str,
+) -> Result<Option<LdapUser>, String> {
+    if cfg.url.trim().is_empty()
+        || cfg.base_dn.trim().is_empty()
+        || username.is_empty()
+        || password.is_empty()
+    {
         return Ok(None);
     }
     let bind_dn = if cfg.bind_dn.trim().is_empty() {
@@ -91,7 +106,12 @@ pub async fn authenticate(cfg: &LdapCfg, username: &str, password: &str) -> Resu
     let mut ldap = connect(&cfg.url, bind_dn, Some(&cfg.bind_password)).await?;
     let filter = build_filter(cfg, username);
     let (entries, _res) = ldap
-        .search(&cfg.base_dn, Scope::Subtree, &filter, vec!["mail", "displayName", "cn", "memberOf"])
+        .search(
+            &cfg.base_dn,
+            Scope::Subtree,
+            &filter,
+            vec!["mail", "displayName", "cn", "memberOf"],
+        )
         .await
         .map_err(|e| format!("LDAP Error: {e}"))?
         .success()
@@ -156,7 +176,10 @@ pub async fn password_ok(cfg: &LdapCfg, username: &str, password: &str) -> bool 
 }
 
 pub async fn team_lead_emails(cfg: &LdapCfg) -> Vec<String> {
-    if cfg.url.trim().is_empty() || cfg.base_dn.trim().is_empty() || cfg.team_lead_group_dn.trim().is_empty() {
+    if cfg.url.trim().is_empty()
+        || cfg.base_dn.trim().is_empty()
+        || cfg.team_lead_group_dn.trim().is_empty()
+    {
         return Vec::new();
     }
     let bind_dn = if cfg.bind_dn.trim().is_empty() {
@@ -167,7 +190,10 @@ pub async fn team_lead_emails(cfg: &LdapCfg) -> Vec<String> {
     let Ok(mut ldap) = connect(&cfg.url, bind_dn, Some(&cfg.bind_password)).await else {
         return Vec::new();
     };
-    let filter = format!("(memberOf={})", escape_filter_chars(cfg.team_lead_group_dn.trim()));
+    let filter = format!(
+        "(memberOf={})",
+        escape_filter_chars(cfg.team_lead_group_dn.trim())
+    );
     let emails = match ldap
         .search(&cfg.base_dn, Scope::Subtree, &filter, vec!["mail"])
         .await

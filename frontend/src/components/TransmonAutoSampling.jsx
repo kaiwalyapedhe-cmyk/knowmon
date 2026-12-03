@@ -1,22 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  AlertCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Eye,
   Play,
   RefreshCw,
   Save,
   Trash2,
-  UserCheck
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useApi, errMsg } from "@/lib/api";
-import { NativeSelect, Empty } from "@/components/common";
+import { NativeSelect } from "@/components/common";
 
 export default function TransmonAutoSampling() {
   const api = useApi();

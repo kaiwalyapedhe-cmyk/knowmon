@@ -1,6 +1,6 @@
 use crate::db;
 use crate::util::*;
-use crate::util::{Document, Value, json, as_doc};
+use crate::util::{as_doc, json, Document, Value};
 
 fn voice_form() -> Document {
     as_doc(json!( {
@@ -30,69 +30,70 @@ fn chat_form() -> Document {
     }))
 }
 
-fn articles(review_date: &str, expires_at: &str) -> Vec<Document> {
-    let base = |id: &str, title: &str, category: &str, tags: Vec<&str>, summary: &str, content: &str, steps: Vec<Document>| {
-        as_doc(json!( {
-            "id": id, "title": title, "category": category,
-            "tags": tags.iter().map(|t| Value::String(t.to_string())).collect::<Vec<_>>(),
-            "summary": summary, "content": content, "steps": steps,
-            "self_service": id != "kb-disclosure", "views": 0i32, "created_by": "system",
-            "created_at": now(), "updated_at": now(), "status": "published", "version": 1i32,
-            "owner_id": "system", "owner_name": "System", "reviewer_id": "", "reviewer_name": "",
-            "approver_id": "system", "approver_name": "System",
-            "review_date": review_date, "expires_at": expires_at, "allowed_roles": Vec::<Value>::new(),
-            "published_at": now(), "archived_at": "", "helpful_count": 0i32, "not_helpful_count": 0i32,
-        }))
-    };
+fn sm_form() -> Document {
+    as_doc(json!({
+        "id": "PID0053_001",
+        "form_id": "PID0053_001",
+        "name": "SM FORM",
+        "process_name": "SM FORM",
+        "description": "CadenceCX rubric for order-related disputes, delivery feedback and escalation management",
+        "channel": "all",
+        "criteria": [
+            { "id": "q1-sop", "name": "Q1: SOP & Order Verification", "description": "Verification of order details, customer identity, ticket category and delivery timestamps", "weight": 2.0, "type": "scale", "auto_fail": false },
+            { "id": "q2-res", "name": "Q2: Resolution & Policy Adherence", "description": "Accurate refund/replacement processing as per SOP with valid claim checks", "weight": 2.5, "type": "scale", "auto_fail": false },
+            { "id": "q3-comm", "name": "Q3: Agent Empathy & Communication", "description": "Professional customer interactions, proper disposition, and clear timeline disclosures", "weight": 1.5, "type": "scale", "auto_fail": false },
+            { "id": "c-ztp", "name": "Zero Tolerance Policy (ZTP)", "description": "Zero tolerance for unverified refunds, fraudulent claims or intentional policy breaches", "weight": 3.0, "type": "binary", "auto_fail": true },
+            { "id": "c-fatal", "name": "Fatal Compliance Checklist", "description": "Mandatory security standards, PII protection and zero unauthorized actions", "weight": 3.0, "type": "binary", "auto_fail": true }
+        ]
+    }))
+}
+
+fn build_article(
+    id: &str,
+    title: &str,
+    category: &str,
+    tags: Vec<&str>,
+    summary: &str,
+    content: &str,
+    steps: Vec<Document>,
+) -> Document {
+    let (review_date, expires_at) = (date_in_days(90), date_in_days(365));
+    as_doc(json!({
+        "id": id, "title": title, "category": category,
+        "tags": tags.iter().map(|t| Value::String(t.to_string())).collect::<Vec<_>>(),
+        "summary": summary, "content": content, "steps": steps,
+        "self_service": id != "kb-disclosure", "views": 0i32, "created_by": "system",
+        "created_at": now(), "updated_at": now(), "status": "published", "version": 1i32,
+        "owner_id": "system", "owner_name": "System", "reviewer_id": "", "reviewer_name": "",
+        "approver_id": "system", "approver_name": "System", "review_date": review_date,
+        "expires_at": expires_at, "allowed_roles": Vec::<Value>::new(),
+        "published_at": now(), "archived_at": "", "helpful_count": 0i32, "not_helpful_count": 0i32,
+    }))
+}
+
+fn articles() -> Vec<Document> {
+    let step =
+        |t: &str, b: &str, img: &str| as_doc(json!({ "title": t, "body": b, "image_url": img }));
     vec![
-        base(
-            "kb-refund",
-            "Refund Policy & Processing",
-            "Refunds",
-            vec!["refund", "return", "money back"],
+        build_article("kb-refund", "Refund Policy & Processing", "Refunds", vec!["refund", "return", "money back"],
             "Eligibility windows and how to raise a refund.",
-            "Customers can request a full refund within 30 days of purchase if the product is unused. Between 31-60 days a 15% restocking fee applies. After 60 days, offer store credit only. Refunds are returned to the original payment method within 5-7 business days.",
-            vec![
-                as_doc(json!( { "title": "Verify the customer", "body": "Confirm full name, registered phone and order ID.", "image_url": "" })),
-                as_doc(json!( { "title": "Check purchase date", "body": "Open the order in CRM and check days since delivery.", "image_url": "" })),
-                as_doc(json!( { "title": "Raise refund", "body": "Orders > Actions > Raise Refund. Choose reason code and confirm.", "image_url": "" })),
-                as_doc(json!( { "title": "Confirm timeline", "body": "Tell the customer the 5-7 business day timeline and share the ticket ID.", "image_url": "" })),
-            ],
-        ),
-        base(
-            "kb-password",
-            "Reset a Customer Account Password",
-            "Technical Troubleshooting",
-            vec!["password", "login", "locked"],
+            "Customers can request a full refund within 30 days if unused. 31-60 days: 15% restocking fee. Over 60 days: store credit only. Refunds take 5-7 business days.",
+            vec![step("Verify the customer", "Confirm full name, registered phone and order ID.", ""),
+                 step("Check purchase date", "Open order in CRM and check days since delivery.", ""),
+                 step("Raise refund", "Orders > Actions > Raise Refund. Choose reason code.", "")]),
+        build_article("kb-password", "Reset a Customer Account Password", "Technical Troubleshooting", vec!["password", "login", "locked"],
             "Visual guide to unlock and reset accounts.",
-            "Never ask the customer for their current password. Accounts lock after 5 failed attempts for 30 minutes. Agents can trigger a reset link which expires in 15 minutes.",
-            vec![
-                as_doc(json!( { "title": "Verify identity", "body": "Ask for registered email and last 4 digits of phone.", "image_url": "https://images.unsplash.com/photo-1555421689-491a97ff2040?w=800" })),
-                as_doc(json!( { "title": "Unlock the account", "body": "Admin console > Users > search email > Unlock.", "image_url": "" })),
-                as_doc(json!( { "title": "Send reset link", "body": "Click 'Send reset link'. Ask the customer to check spam folder.", "image_url": "" })),
-            ],
-        ),
-        base(
-            "kb-billing",
-            "Billing Dispute SOP",
-            "Billing",
-            vec!["billing", "charge", "dispute", "invoice"],
+            "Never ask the customer for their current password. Accounts lock after 5 failed attempts for 30 minutes.",
+            vec![step("Verify identity", "Ask for registered email and last 4 digits of phone.", ""),
+                 step("Unlock the account", "Admin console > Users > search email > Unlock.", "")]),
+        build_article("kb-billing", "Billing Dispute SOP", "Billing", vec!["billing", "charge", "dispute", "invoice"],
             "Handle double charges and incorrect invoices.",
-            "For duplicate charges, verify both transactions in the payment gateway. If confirmed duplicate, reverse the second charge immediately. For disputed amounts over $200, escalate to the billing team lead with ticket category 'BILL-ESC'.",
-            vec![
-                as_doc(json!( { "title": "Locate transactions", "body": "Payments > Search by order ID; compare timestamps.", "image_url": "" })),
-                as_doc(json!( { "title": "Reverse or escalate", "body": "Reverse duplicates under $200; escalate higher amounts.", "image_url": "" })),
-            ],
-        ),
-        base(
-            "kb-disclosure",
-            "Call Recording & Compliance Disclosure",
-            "Compliance SOPs",
-            vec!["compliance", "disclosure", "recording", "gdpr"],
+            "For duplicate charges, verify both transactions and reverse the duplicate immediately.",
+            vec![step("Locate transactions", "Payments > Search by order ID; compare timestamps.", "")]),
+        build_article("kb-disclosure", "Call Recording & Compliance Disclosure", "Compliance SOPs", vec!["compliance", "disclosure", "recording", "gdpr"],
             "Mandatory statements on every call.",
-            "Every inbound and outbound call must include: 'This call may be recorded for quality and training purposes.' within the first 30 seconds. Never read full card numbers aloud. Missing the disclosure is an automatic QA fail.",
-            vec![],
-        ),
+            "Every call must include the recording disclosure within the first 30 seconds.",
+            vec![]),
     ]
 }
 
@@ -193,74 +194,148 @@ fn sample(
 }
 
 fn samples() -> Vec<Document> {
-    let v = voice_form();
-    let c = chat_form();
+    let (v, c) = (voice_form(), chat_form());
+    let flag = |issue: &str, sev: &str, quote: &str| {
+        as_doc(json!({ "issue": issue, "severity": sev, "quote": quote }))
+    };
     vec![
-        sample(1, "Priya Sharma", "voice", &v, 92.0, "positive", 5, vec![], "Smooth refund call, fully compliant.", 6, false),
-        sample(2, "Rahul Verma", "voice", &v, 64.0, "negative", 2,
-               vec![as_doc(json!( { "issue": "Skipped identity verification", "severity": "high", "quote": "Okay, I see your order here" }))],
-               "Agent accessed order before verification.", 4, true),
-        sample(3, "Priya Sharma", "chat", &c, 85.0, "neutral", 4, vec![], "Password reset handled via chat.", 3, false),
-        sample(4, "Anita Desai", "whatsapp", &c, 78.0, "positive", 4, vec![], "Billing query resolved on WhatsApp.", 2, false),
-        sample(5, "Rahul Verma", "email", &c, 71.0, "neutral", 3,
-               vec![as_doc(json!( { "issue": "Requested card number by email", "severity": "medium", "quote": "please share your card details" }))],
-               "Billing dispute email, privacy risk.", 1, false),
+        sample(
+            1,
+            "Priya Sharma",
+            "voice",
+            &v,
+            92.0,
+            "positive",
+            5,
+            vec![],
+            "Smooth refund call, fully compliant.",
+            6,
+            false,
+        ),
+        sample(
+            2,
+            "Rahul Verma",
+            "voice",
+            &v,
+            64.0,
+            "negative",
+            2,
+            vec![flag(
+                "Skipped identity verification",
+                "high",
+                "Okay, I see your order here",
+            )],
+            "Agent accessed order before verification.",
+            4,
+            true,
+        ),
+        sample(
+            3,
+            "Priya Sharma",
+            "chat",
+            &c,
+            85.0,
+            "neutral",
+            4,
+            vec![],
+            "Password reset handled via chat.",
+            3,
+            false,
+        ),
+        sample(
+            4,
+            "Anita Desai",
+            "whatsapp",
+            &c,
+            78.0,
+            "positive",
+            4,
+            vec![],
+            "Billing query resolved on WhatsApp.",
+            2,
+            false,
+        ),
+        sample(
+            5,
+            "Rahul Verma",
+            "email",
+            &c,
+            71.0,
+            "neutral",
+            3,
+            vec![flag(
+                "Requested card number by email",
+                "medium",
+                "please share your card details",
+            )],
+            "Billing dispute email, privacy risk.",
+            1,
+            false,
+        ),
     ]
 }
 
-pub async fn seed(db: &crate::db::Db) -> crate::error::ApiResult<()> {
-    let review_date = date_in_days(90);
-    let expires_at = date_in_days(365);
-
+async fn seed_forms_and_policies(db: &crate::db::Db) -> crate::error::ApiResult<()> {
     if db::count(db, "qa_forms", Document::new()).await? == 0 {
-        let mut forms = vec![voice_form(), chat_form()];
-        for f in forms.iter_mut() {
+        let mut forms = vec![voice_form(), chat_form(), sm_form()];
+        for f in &mut forms {
             f.insert("version".to_string(), 1i32);
             f.insert("created_by".to_string(), "system");
             f.insert("created_at".to_string(), now());
             f.insert("updated_at".to_string(), now());
         }
         db::insert_many(db, "qa_forms", forms).await?;
+    } else if db::find_one(
+        db,
+        "qa_forms",
+        as_doc(json!({ "$or": [{ "id": "PID0053_001" }, { "name": "SM FORM" }] })),
+    )
+    .await?
+    .is_none()
+    {
+        let mut f = sm_form();
+        f.insert("version".to_string(), 1i32);
+        f.insert("created_by".to_string(), "system");
+        f.insert("created_at".to_string(), now());
+        f.insert("updated_at".to_string(), now());
+        db::insert(db, "qa_forms", f).await?;
     }
     db::update_many(
         db,
         "qa_forms",
-        as_doc(json!( { "version": { "$exists": false } })),
-        as_doc(json!( { "$set": { "version": 1i32, "updated_at": now() } })),
+        as_doc(json!({ "version": { "$exists": false } })),
+        as_doc(json!({ "$set": { "version": 1i32, "updated_at": now() } })),
     )
     .await?;
-
     if db::count(db, "qa_sampling_policies", Document::new()).await? == 0 {
-        db::insert(
-            db,
-            "qa_sampling_policies",
-            as_doc(json!( {
-                "id": "policy-monthly-coverage", "name": "Monthly agent coverage", "channel": "all", "form_id": "",
-                "period": "monthly", "target_per_agent": 4i64, "sample_percent": 20.0, "sla_days": 3i64,
-                "include_flagged": true, "include_auto_fail": true, "active": true,
-                "created_by": "system", "created_by_name": "System", "created_at": now()
-            })),
-        )
-        .await?;
+        db::insert(db, "qa_sampling_policies", as_doc(json!({
+            "id": "policy-monthly-coverage", "name": "Monthly agent coverage", "channel": "all", "form_id": "",
+            "period": "monthly", "target_per_agent": 4i64, "sample_percent": 20.0, "sla_days": 3i64,
+            "include_flagged": true, "include_auto_fail": true, "active": true,
+            "created_by": "system", "created_by_name": "System", "created_at": now()
+        }))).await?;
     }
+    Ok(())
+}
 
+pub async fn seed(db: &crate::db::Db) -> crate::error::ApiResult<()> {
+    let (review_date, expires_at) = (date_in_days(90), date_in_days(365));
+    seed_forms_and_policies(db).await?;
     if db::count(db, "articles", Document::new()).await? == 0 {
-        db::insert_many(db, "articles", articles(&review_date, &expires_at)).await?;
+        db::insert_many(db, "articles", articles()).await?;
     }
-    db::update_many(
-        db,
-        "articles",
-        as_doc(json!( { "status": { "$exists": false } })),
-        as_doc(json!( { "$set": {
-            "status": "published", "version": 1i32, "owner_id": "system", "owner_name": "System",
-            "reviewer_id": "", "reviewer_name": "", "approver_id": "system", "approver_name": "System",
-            "allowed_roles": Vec::<Value>::new(), "published_at": now(), "archived_at": "",
-            "helpful_count": 0i32, "not_helpful_count": 0i32,
-            "review_date": &review_date, "expires_at": &expires_at
-        } })),
-    )
-    .await?;
-
+    db::update_many(db, "articles", as_doc(json!({ "status": { "$exists": false } })), as_doc(json!({ "$set": {
+        "status": "published", "version": 1i32, "owner_id": "system", "owner_name": "System",
+        "reviewer_id": "", "reviewer_name": "", "approver_id": "system", "approver_name": "System",
+        "allowed_roles": Vec::<Value>::new(), "published_at": now(), "archived_at": "",
+        "helpful_count": 0i32, "not_helpful_count": 0i32, "review_date": &review_date, "expires_at": &expires_at
+    } }))).await?;
+    let seed_demo = std::env::var("SEED_DEMO_DATA")
+        .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"))
+        .unwrap_or(false);
+    if !seed_demo {
+        return Ok(());
+    }
     if db::count(db, "trees", Document::new()).await? == 0 {
         db::insert(db, "trees", refund_tree()).await?;
     }

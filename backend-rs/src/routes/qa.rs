@@ -1,12 +1,13 @@
 //! QA forms (+ rubric versioning) and the QA Operations engine: sampling policies,
 //! reviewer assignments, coverage and SLA reporting, score audit trail.
 
-use crate::auth::{Staff, Qa};
+use crate::auth::{Qa, Staff};
 use crate::db::{self, Query as DbQuery};
 use crate::error::{ApiResult, AppError};
 use crate::models::*;
 use crate::state::AppState;
 use crate::util::*;
+use crate::util::{as_doc, Document};
 use axum::extract::{Path, Query as QueryParams, State};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
@@ -14,7 +15,6 @@ use rand::seq::SliceRandom;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use crate::util::{Document, as_doc};
 
 const PERIOD_DAYS: [(&str, i64); 3] = [("daily", 1), ("weekly", 7), ("monthly", 30)];
 const EVALUATOR_ROLES: [&str; 3] = ["admin", "qa_auditor", "team_lead"];
@@ -26,15 +26,24 @@ pub fn forms_router() -> Router<AppState> {
         .route("/qa-forms/:form_id", put(update_form).delete(delete_form))
         .route("/qa-forms/:form_id/versions", get(list_form_versions))
         .route("/qa-forms/:form_id/versions/:vid", get(get_form_version))
-        .route("/qa-forms/:form_id/versions/:vid/restore", post(restore_form_version))
+        .route(
+            "/qa-forms/:form_id/versions/:vid/restore",
+            post(restore_form_version),
+        )
 }
 
 pub fn qa_ops_router() -> Router<AppState> {
     Router::new()
         .route("/qa-ops/policies", get(list_policies).post(create_policy))
-        .route("/qa-ops/policies/:pid", put(update_policy).delete(delete_policy))
+        .route(
+            "/qa-ops/policies/:pid",
+            put(update_policy).delete(delete_policy),
+        )
         .route("/qa-ops/sample", post(run_sampling))
-        .route("/qa-ops/assignments", get(list_assignments).post(create_assignment))
+        .route(
+            "/qa-ops/assignments",
+            get(list_assignments).post(create_assignment),
+        )
         .route("/qa-ops/assignments/:aid", patch(update_assignment))
         .route("/qa-ops/overview", get(overview))
         .route("/qa-ops/score-history/:interaction_id", get(score_history))
@@ -97,7 +106,11 @@ fn form_changed(old: &Document, body: &FormIn) -> bool {
                 c.name.clone(),
                 c.description.clone(),
                 c.weight,
-                if c.kind.is_empty() { "scale".to_string() } else { c.kind.clone() },
+                if c.kind.is_empty() {
+                    "scale".to_string()
+                } else {
+                    c.kind.clone()
+                },
                 c.auto_fail,
             )
         })
@@ -149,7 +162,9 @@ async fn list_forms(State(st): State<AppState>) -> ApiResult<Json<Vec<Document>>
         db::find(
             &st.db,
             "qa_forms",
-            DbQuery::new(Document::new()).sort(as_doc(json!( { "created_at": 1 }))).limit(200),
+            DbQuery::new(Document::new())
+                .sort(as_doc(json!( { "created_at": 1 })))
+                .limit(200),
         )
         .await?,
     ))
@@ -163,12 +178,21 @@ async fn create_form(
     if body.criteria.is_empty() {
         return Err(AppError::bad("Add at least one criterion"));
     }
+    let fid = body
+        .form_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(new_id);
     let form = as_doc(json!( {
         "name": &body.name,
         "description": &body.description,
         "channel": &body.channel,
+        "form_id": &fid,
+        "process_name": body.process_name.as_deref().unwrap_or(&body.name),
         "criteria": criteria_values(&body.criteria),
-        "id": new_id(),
+        "id": &fid,
         "version": 1i32,
         "created_by": doc_str(&m, "user_id"),
         "created_at": now(),
@@ -213,7 +237,11 @@ async fn update_form(
     ))
 }
 
-async fn delete_form(State(st): State<AppState>, Qa(_m): Qa, Path(form_id): Path<String>) -> ApiResult<Json<Value>> {
+async fn delete_form(
+    State(st): State<AppState>,
+    Qa(_m): Qa,
+    Path(form_id): Path<String>,
+) -> ApiResult<Json<Value>> {
     if db::delete_one(&st.db, "qa_forms", as_doc(json!( { "id": &form_id }))).await? == 0 {
         return Err(crate::error::not_found());
     }
@@ -229,7 +257,9 @@ async fn list_form_versions(
         db::find(
             &st.db,
             "qa_form_versions",
-            DbQuery::new(as_doc(json!( { "form_id": &form_id }))).sort(as_doc(json!( { "version": -1 }))).limit(200),
+            DbQuery::new(as_doc(json!( { "form_id": &form_id })))
+                .sort(as_doc(json!( { "version": -1 })))
+                .limit(200),
         )
         .await?,
     ))
@@ -241,9 +271,13 @@ async fn get_form_version(
     Path((form_id, vid)): Path<(String, String)>,
 ) -> ApiResult<Json<Document>> {
     Ok(Json(
-        db::find_one(&st.db, "qa_form_versions", as_doc(json!( { "id": &vid, "form_id": &form_id })))
-            .await?
-            .ok_or_else(|| AppError::not_found("Version not found"))?,
+        db::find_one(
+            &st.db,
+            "qa_form_versions",
+            as_doc(json!( { "id": &vid, "form_id": &form_id })),
+        )
+        .await?
+        .ok_or_else(|| AppError::not_found("Version not found"))?,
     ))
 }
 
@@ -252,13 +286,23 @@ async fn restore_form_version(
     Qa(m): Qa,
     Path((form_id, vid)): Path<(String, String)>,
 ) -> ApiResult<Json<Document>> {
-    let version = db::find_one(&st.db, "qa_form_versions", as_doc(json!( { "id": &vid, "form_id": &form_id })))
-        .await?
-        .ok_or_else(|| AppError::not_found("Version not found"))?;
+    let version = db::find_one(
+        &st.db,
+        "qa_form_versions",
+        as_doc(json!( { "id": &vid, "form_id": &form_id })),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Version not found"))?;
     let form = db::find_one(&st.db, "qa_forms", as_doc(json!( { "id": &form_id })))
         .await?
         .ok_or_else(|| AppError::not_found("Form not found"))?;
-    snapshot_form(&st.db, &form, &m, &format!("Before restoring v{}", doc_i64(&version, "version"))).await?;
+    snapshot_form(
+        &st.db,
+        &form,
+        &m,
+        &format!("Before restoring v{}", doc_i64(&version, "version")),
+    )
+    .await?;
     let next = doc_i64(&form, "version").max(1) + 1;
     db::set_fields(
         &st.db,
@@ -287,7 +331,8 @@ fn period_start(period: &str) -> String {
         .find(|(name, _)| *name == period)
         .map(|(_, d)| *d)
         .unwrap_or(30);
-    (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Micros, false)
+    (chrono::Utc::now() - chrono::Duration::days(days))
+        .to_rfc3339_opts(chrono::SecondsFormat::Micros, false)
 }
 
 fn sla_state(a: &Document) -> &'static str {
@@ -300,7 +345,11 @@ fn sla_state(a: &Document) -> &'static str {
         if due.is_empty() {
             return "met";
         }
-        return if doc_str(a, "completed_at") <= due { "met" } else { "missed" };
+        return if doc_str(a, "completed_at") <= due {
+            "met"
+        } else {
+            "missed"
+        };
     }
     if due.is_empty() {
         return "unscheduled";
@@ -340,12 +389,17 @@ fn validate_policy(body: &PolicyIn) -> ApiResult<()> {
     Ok(())
 }
 
-async fn list_policies(State(st): State<AppState>, Staff(_m): Staff) -> ApiResult<Json<Vec<Document>>> {
+async fn list_policies(
+    State(st): State<AppState>,
+    Staff(_m): Staff,
+) -> ApiResult<Json<Vec<Document>>> {
     Ok(Json(
         db::find(
             &st.db,
             "qa_sampling_policies",
-            DbQuery::new(Document::new()).sort(as_doc(json!( { "created_at": 1 }))).limit(200),
+            DbQuery::new(Document::new())
+                .sort(as_doc(json!( { "created_at": 1 })))
+                .limit(200),
         )
         .await?,
     ))
@@ -407,12 +461,28 @@ async fn update_policy(
         return Err(crate::error::not_found());
     }
     Ok(Json(
-        db::get_or_404(&st.db, "qa_sampling_policies", as_doc(json!( { "id": &pid }))).await?,
+        db::get_or_404(
+            &st.db,
+            "qa_sampling_policies",
+            as_doc(json!( { "id": &pid })),
+        )
+        .await?,
     ))
 }
 
-async fn delete_policy(State(st): State<AppState>, Qa(_m): Qa, Path(pid): Path<String>) -> ApiResult<Json<Value>> {
-    if db::delete_one(&st.db, "qa_sampling_policies", as_doc(json!( { "id": &pid }))).await? == 0 {
+async fn delete_policy(
+    State(st): State<AppState>,
+    Qa(_m): Qa,
+    Path(pid): Path<String>,
+) -> ApiResult<Json<Value>> {
+    if db::delete_one(
+        &st.db,
+        "qa_sampling_policies",
+        as_doc(json!( { "id": &pid })),
+    )
+    .await?
+        == 0
+    {
         return Err(crate::error::not_found());
     }
     Ok(Json(json!({ "ok": true })))
@@ -421,11 +491,14 @@ async fn delete_policy(State(st): State<AppState>, Qa(_m): Qa, Path(pid): Path<S
 // ---------- assignments ----------
 
 fn as_value_list(values: &[&str]) -> Vec<Value> {
-    values.iter().map(|s| Value::String(s.to_string())).collect()
+    values
+        .iter()
+        .map(|s| Value::String(s.to_string()))
+        .collect()
 }
 
 async fn evaluators(db: &crate::db::Db, env: &str) -> ApiResult<Vec<Document>> {
-    Ok(db::find(
+    db::find(
         db,
         "users",
         DbQuery::new(as_doc(json!( {
@@ -436,15 +509,17 @@ async fn evaluators(db: &crate::db::Db, env: &str) -> ApiResult<Vec<Document>> {
         .project(as_doc(json!( { "user_id": 1, "name": 1, "role": 1 })))
         .limit(200),
     )
-    .await?)
+    .await
 }
 
 async fn evaluator_load(db: &crate::db::Db) -> ApiResult<HashMap<String, i64>> {
     let docs = db::find(
         db,
         "qa_assignments",
-        DbQuery::new(as_doc(json!( { "status": { "$in": as_value_list(&OPEN_STATES) } })))
-            .project(as_doc(json!( { "evaluator_id": 1 }))),
+        DbQuery::new(as_doc(
+            json!( { "status": { "$in": as_value_list(&OPEN_STATES) } }),
+        ))
+        .project(as_doc(json!( { "evaluator_id": 1 }))),
     )
     .await?;
     let mut load: HashMap<String, i64> = HashMap::new();
@@ -500,12 +575,18 @@ async fn run_sampling(
     Qa(member): Qa,
     Json(body): Json<RunPolicyIn>,
 ) -> ApiResult<Json<Value>> {
-    let policy = db::find_one(&st.db, "qa_sampling_policies", as_doc(json!( { "id": &body.policy_id })))
-        .await?
-        .ok_or_else(|| AppError::not_found("Sampling policy not found"))?;
+    let policy = db::find_one(
+        &st.db,
+        "qa_sampling_policies",
+        as_doc(json!( { "id": &body.policy_id })),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Sampling policy not found"))?;
     let evaluators = evaluators(&st.db, st.env_name()).await?;
     if evaluators.is_empty() {
-        return Err(AppError::bad("Add a QA auditor, team lead or admin before sampling"));
+        return Err(AppError::bad(
+            "Add a QA auditor, team lead or admin before sampling",
+        ));
     }
     let start = period_start(&doc_str(&policy, "period"));
     let mut filter = as_doc(json!( { "status": "scored", "created_at": { "$gte": &start } }));
@@ -521,7 +602,9 @@ async fn run_sampling(
         &st.db,
         "interactions",
         DbQuery::new(filter)
-            .project(as_doc(json!( { "transcript": 0, "segments": 0, "criteria_results": 0 })))
+            .project(as_doc(
+                json!( { "transcript": 0, "segments": 0, "criteria_results": 0 }),
+            ))
             .limit(5000),
     )
     .await?;
@@ -541,8 +624,10 @@ async fn run_sampling(
     for a in db::find(
         &st.db,
         "qa_assignments",
-        DbQuery::new(as_doc(json!( { "assigned_at": { "$gte": &start }, "status": { "$ne": "cancelled" } })))
-            .project(as_doc(json!( { "agent_id": 1 }))),
+        DbQuery::new(as_doc(
+            json!( { "assigned_at": { "$gte": &start }, "status": { "$ne": "cancelled" } }),
+        ))
+        .project(as_doc(json!( { "agent_id": 1 }))),
     )
     .await?
     {
@@ -572,7 +657,11 @@ async fn run_sampling(
             rest.push(i.clone());
         }
     }
-    let pct = if policy.contains_key("sample_percent") { doc_f64(&policy, "sample_percent") } else { 10.0 };
+    let pct = if policy.contains_key("sample_percent") {
+        doc_f64(&policy, "sample_percent")
+    } else {
+        10.0
+    };
     let cut = ((fresh.len() as f64) * pct / 100.0).round().max(0.0) as usize;
     let mut picks: Vec<Document> = targeted.clone();
     if cut > 0 && !rest.is_empty() {
@@ -582,8 +671,16 @@ async fn run_sampling(
     let targeted_ids: HashSet<String> = targeted.iter().map(|i| doc_str(i, "id")).collect();
 
     let mut load = evaluator_load(&st.db).await?;
-    let cap = if policy.contains_key("target_per_agent") { doc_i64(&policy, "target_per_agent") } else { 4 };
-    let sla_days = if policy.contains_key("sla_days") { doc_i64(&policy, "sla_days") } else { 3 };
+    let cap = if policy.contains_key("target_per_agent") {
+        doc_i64(&policy, "target_per_agent")
+    } else {
+        4
+    };
+    let sla_days = if policy.contains_key("sla_days") {
+        doc_i64(&policy, "sla_days")
+    } else {
+        3
+    };
     let mut created: Vec<Document> = Vec::new();
     for it in picks.iter() {
         let is_targeted = targeted_ids.contains(&doc_str(it, "id"));
@@ -626,9 +723,13 @@ async fn create_assignment(
     Staff(member): Staff,
     Json(body): Json<AssignmentIn>,
 ) -> ApiResult<Json<Document>> {
-    let it = db::find_one(&st.db, "interactions", as_doc(json!( { "id": &body.interaction_id })))
-        .await?
-        .ok_or_else(|| AppError::not_found("Interaction not found"))?;
+    let it = db::find_one(
+        &st.db,
+        "interactions",
+        as_doc(json!( { "id": &body.interaction_id })),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Interaction not found"))?;
     let evaluator = if !body.evaluator_id.is_empty() {
         let e = db::find_one(
             &st.db,
@@ -667,7 +768,9 @@ async fn create_assignment(
     )
     .await?;
     if exists.is_some() {
-        return Err(AppError::conflict("This interaction is already in the review queue"));
+        return Err(AppError::conflict(
+            "This interaction is already in the review queue",
+        ));
     }
     let a = new_assignment(
         &st.db,
@@ -705,7 +808,9 @@ async fn list_assignments(
     let docs = db::find(
         &st.db,
         "qa_assignments",
-        DbQuery::new(filter).sort(as_doc(json!( { "due_at": 1 }))).limit(1000),
+        DbQuery::new(filter)
+            .sort(as_doc(json!( { "due_at": 1 })))
+            .limit(1000),
     )
     .await?;
     Ok(Json(docs.iter().map(assigned_view).collect()))
@@ -721,7 +826,10 @@ async fn update_assignment(
         .await?
         .ok_or_else(|| AppError::not_found("Not found"))?;
     let me = doc_str(&m, "user_id");
-    if me != doc_str(&a, "evaluator_id") && me != doc_str(&a, "assigned_by") && role_of_staff(&m) != "admin" {
+    if me != doc_str(&a, "evaluator_id")
+        && me != doc_str(&a, "assigned_by")
+        && role_of_staff(&m) != "admin"
+    {
         return Err(AppError::forbidden(
             "Only the evaluator or an admin can update this task",
         ));
@@ -729,7 +837,9 @@ async fn update_assignment(
     if !["pending", "in_progress", "completed", "cancelled"].contains(&body.status.as_str()) {
         return Err(AppError::bad("Unknown status"));
     }
-    if !body.outcome.is_empty() && !["confirmed", "flagged", "coached"].contains(&body.outcome.as_str()) {
+    if !body.outcome.is_empty()
+        && !["confirmed", "flagged", "coached"].contains(&body.outcome.as_str())
+    {
         return Err(AppError::bad("Unknown outcome"));
     }
     let mut set = as_doc(json!( {
@@ -740,7 +850,13 @@ async fn update_assignment(
     if body.status == "completed" {
         set.insert("completed_at".to_string(), now());
     }
-    db::set_fields(&st.db, "qa_assignments", as_doc(json!( { "id": &aid })), set).await?;
+    db::set_fields(
+        &st.db,
+        "qa_assignments",
+        as_doc(json!( { "id": &aid })),
+        set,
+    )
+    .await?;
     let updated = db::get_or_404(&st.db, "qa_assignments", as_doc(json!( { "id": &aid }))).await?;
     Ok(Json(assigned_view(&updated)))
 }
@@ -785,7 +901,9 @@ async fn overview(
     let policy = db::find(
         &st.db,
         "qa_sampling_policies",
-        DbQuery::new(as_doc(json!( { "active": true }))).sort(as_doc(json!( { "created_at": 1 }))).limit(1),
+        DbQuery::new(as_doc(json!( { "active": true })))
+            .sort(as_doc(json!( { "created_at": 1 })))
+            .limit(1),
     )
     .await?
     .into_iter()
@@ -833,7 +951,11 @@ async fn overview(
         let idx = find_agent(&mut agents, &key, &doc_str(a, "agent_id"));
         let assigned = doc_i64(&agents[idx], "assigned") + 1;
         let completed = doc_i64(&agents[idx], "completed")
-            + if doc_str(a, "status") == "completed" { 1 } else { 0 };
+            + if doc_str(a, "status") == "completed" {
+                1
+            } else {
+                0
+            };
         agents[idx].insert("assigned".to_string(), assigned);
         agents[idx].insert("completed".to_string(), completed);
     }
@@ -860,7 +982,10 @@ async fn overview(
     let mut workload: Vec<Document> = Vec::new();
     for a in live.iter() {
         let key = doc_str(a, "evaluator_id");
-        let idx = match workload.iter().position(|r| doc_str(r, "evaluator_id") == key) {
+        let idx = match workload
+            .iter()
+            .position(|r| doc_str(r, "evaluator_id") == key)
+        {
             Some(i) => i,
             None => {
                 workload.push(as_doc(json!( {
@@ -892,10 +1017,7 @@ async fn overview(
         .iter()
         .map(|w| {
             let mut copy = w.clone();
-            copy.insert(
-                "open",
-                doc_i64(w, "pending") + doc_i64(w, "in_progress"),
-            );
+            copy.insert("open", doc_i64(w, "pending") + doc_i64(w, "in_progress"));
             to_json(&copy)
         })
         .collect();
@@ -904,7 +1026,7 @@ async fn overview(
         .iter()
         .filter(|a| doc_str(a, "status") == "completed")
         .collect();
-    let met = done.iter().filter(|a| sla_state(*a) == "met").count();
+    let met = done.iter().filter(|a| sla_state(a) == "met").count();
     let statuses = as_doc(json!({
         "pending": live.iter().filter(|a| doc_str(a, "status") == "pending").count(),
         "in_progress": live.iter().filter(|a| doc_str(a, "status") == "in_progress").count(),
@@ -921,7 +1043,7 @@ async fn overview(
             "assigned": live.len(),
             "coverage": if total > 0 { round1(100.0 * covered.len() as f64 / total as f64) } else { 0.0 },
             "pending": live.iter().filter(|a| OPEN_STATES.contains(&doc_str(a, "status").as_str())).count(),
-            "overdue": live.iter().filter(|a| ["overdue", "missed"].contains(&sla_state(*a))).count(),
+            "overdue": live.iter().filter(|a| ["overdue", "missed"].contains(&sla_state(a))).count(),
             "sla_met": if done.is_empty() { 0.0 } else { round1(100.0 * met as f64 / done.len() as f64) },
             "completed": done.len(),
         },

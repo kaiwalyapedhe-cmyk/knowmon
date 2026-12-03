@@ -9,7 +9,6 @@ use axum::routing::{any, get};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-
 const CLERK_FRONTEND_API: &str = "https://frontend-api.clerk.dev";
 const PROXY_PATH: &str = "/api/__clerk";
 
@@ -48,13 +47,21 @@ fn client_ip(headers: &HeaderMap) -> String {
         .unwrap_or_default()
 }
 
-async fn clerk_proxy(State(st): State<AppState>, Path(path): Path<String>, req: Request) -> Response {
+async fn clerk_proxy(
+    State(st): State<AppState>,
+    Path(path): Path<String>,
+    req: Request,
+) -> Response {
     if !st.cfg.clerk_is_production() {
         return StatusCode::NOT_FOUND.into_response();
     }
     let method = reqwest::Method::from_bytes(req.method().as_str().as_bytes())
         .unwrap_or(reqwest::Method::GET);
-    let query = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+    let query = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
     let url = format!("{CLERK_FRONTEND_API}/{path}{query}");
     let host = req
         .headers()
@@ -94,7 +101,8 @@ async fn clerk_proxy(State(st): State<AppState>, Path(path): Path<String>, req: 
         Ok(resp) => resp,
         Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
     };
-    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut response = Response::new(Body::empty());
     *response.status_mut() = status;
     let headers = response.headers_mut();

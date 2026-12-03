@@ -1,15 +1,15 @@
 use crate::auth::{hash_password, role_of, verify_password, Admin, Member, Staff};
 use crate::db::{self, Query as DbQuery};
-use crate::error::{AppError, ApiResult};
+use crate::error::{ApiResult, AppError};
 use crate::ldap::password_ok as ldap_password_ok;
 use crate::models::{ChangePasswordIn, CreateUserIn, ResetPasswordIn, RoleIn, StatusIn};
 use crate::state::AppState;
 use crate::util::*;
+use crate::util::{as_doc, Document};
 use axum::extract::{Path, State};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use crate::util::{Document, as_doc};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -114,9 +114,13 @@ async fn reset_password(
     if body.new_password.len() < 4 {
         return Err(AppError::bad("Password must be at least 4 characters"));
     }
-    let target = db::find_one(&st.db, "users", as_doc(json!( { "user_id": &user_id, "env": { "$in": [st.env_name(), Value::Null] } })))
-        .await?
-        .ok_or_else(|| AppError::not_found("User not found"))?;
+    let target = db::find_one(
+        &st.db,
+        "users",
+        as_doc(json!( { "user_id": &user_id, "env": { "$in": [st.env_name(), Value::Null] } })),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("User not found"))?;
     let auth_mode = if doc_str(&target, "auth").is_empty() {
         "local".to_string()
     } else {
@@ -151,7 +155,8 @@ async fn set_user_status(
             "You cannot disable your own administrator account.",
         ));
     }
-    let scoped = as_doc(json!( { "user_id": &user_id, "env": { "$in": [st.env_name(), Value::Null] } }));
+    let scoped =
+        as_doc(json!( { "user_id": &user_id, "env": { "$in": [st.env_name(), Value::Null] } }));
     let target = db::find_one(&st.db, "users", scoped.clone())
         .await?
         .ok_or_else(|| AppError::not_found("User not found"))?;
@@ -163,11 +168,21 @@ async fn set_user_status(
         )
         .await?;
         if admins <= 1 {
-            return Err(AppError::conflict("Cannot disable the last active administrator."));
+            return Err(AppError::conflict(
+                "Cannot disable the last active administrator.",
+            ));
         }
     }
-    db::set_fields(&st.db, "users", scoped, as_doc(json!( { "disabled": body.disabled }))).await?;
-    Ok(Json(json!({ "user_id": user_id, "disabled": body.disabled })))
+    db::set_fields(
+        &st.db,
+        "users",
+        scoped,
+        as_doc(json!( { "disabled": body.disabled })),
+    )
+    .await?;
+    Ok(Json(
+        json!({ "user_id": user_id, "disabled": body.disabled }),
+    ))
 }
 
 async fn delete_user(
@@ -178,7 +193,8 @@ async fn delete_user(
     if user_id == doc_str(&admin, "user_id") {
         return Err(AppError::bad("You cannot delete your own account."));
     }
-    let scoped = as_doc(json!( { "user_id": &user_id, "env": { "$in": [st.env_name(), Value::Null] } }));
+    let scoped =
+        as_doc(json!( { "user_id": &user_id, "env": { "$in": [st.env_name(), Value::Null] } }));
     let target = db::find_one(&st.db, "users", scoped.clone())
         .await?
         .ok_or_else(|| AppError::not_found("User not found"))?;
@@ -190,7 +206,9 @@ async fn delete_user(
         )
         .await?;
         if admins <= 1 {
-            return Err(AppError::conflict("Cannot delete the last remaining administrator."));
+            return Err(AppError::conflict(
+                "Cannot delete the last remaining administrator.",
+            ));
         }
     }
     db::delete_one(&st.db, "users", scoped).await?;
@@ -238,10 +256,14 @@ async fn change_my_password(
         &st.db,
         "users",
         as_doc(json!( { "user_id": &user_id })),
-        as_doc(json!( { "password_hash": hash_password(&body.new_password), "has_password": true })),
+        as_doc(
+            json!( { "password_hash": hash_password(&body.new_password), "has_password": true }),
+        ),
     )
     .await?;
-    Ok(Json(json!({ "ok": true, "message": "Password changed successfully." })))
+    Ok(Json(
+        json!({ "ok": true, "message": "Password changed successfully." }),
+    ))
 }
 
 async fn set_role(
@@ -253,7 +275,8 @@ async fn set_role(
     if !ROLES.contains(&body.role.as_str()) || rank(&body.role) > rank(&role_of(&admin)) {
         return Err(AppError::forbidden("Not allowed"));
     }
-    let scoped = as_doc(json!( { "user_id": &user_id, "env": { "$in": [st.env_name(), Value::Null] } }));
+    let scoped =
+        as_doc(json!( { "user_id": &user_id, "env": { "$in": [st.env_name(), Value::Null] } }));
     let target = db::find_one(&st.db, "users", scoped.clone())
         .await?
         .ok_or_else(|| AppError::not_found("Not found"))?;
@@ -268,7 +291,13 @@ async fn set_role(
             return Err(AppError::conflict("Keep at least one admin"));
         }
     }
-    db::set_fields(&st.db, "users", scoped, as_doc(json!( { "role": &body.role }))).await?;
+    db::set_fields(
+        &st.db,
+        "users",
+        scoped,
+        as_doc(json!( { "role": &body.role })),
+    )
+    .await?;
     Ok(Json(json!({ "user_id": user_id, "role": body.role })))
 }
 
@@ -276,8 +305,9 @@ async fn people(State(st): State<AppState>, Staff(_m): Staff) -> ApiResult<Json<
     let docs = db::find(
         &st.db,
         "users",
-        DbQuery::new(in_env(st.env_name()))
-            .project(as_doc(json!( { "user_id": 1, "name": 1, "email": 1, "role": 1 }))),
+        DbQuery::new(in_env(st.env_name())).project(as_doc(
+            json!( { "user_id": 1, "name": 1, "email": 1, "role": 1 }),
+        )),
     )
     .await?;
     Ok(Json(

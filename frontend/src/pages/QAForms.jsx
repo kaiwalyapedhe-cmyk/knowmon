@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus, Trash2, Pencil, History, RotateCcw, Search, ExternalLink, ShieldAlert, CheckCircle2 } from "lucide-react";
+import { Plus, Trash2, Pencil, History, RotateCcw, Search, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,7 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useApi, errMsg } from "@/lib/api";
 import { useMe } from "@/context/MeContext";
-import { Field, NativeSelect, PageHeader, ChannelTag } from "@/components/common";
+import { Field, NativeSelect, PageHeader } from "@/components/common";
 
 const blankCrit = () => ({ name: "", description: "", weight: 1, type: "scale", auto_fail: false });
 const CH = [

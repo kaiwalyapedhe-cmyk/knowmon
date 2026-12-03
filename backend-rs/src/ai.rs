@@ -7,8 +7,8 @@
 use crate::error::{ApiResult, AppError};
 use crate::state::AppState;
 use crate::util::*;
+use crate::util::{as_doc, Document};
 use serde_json::{json, Value};
-use crate::util::{Document, as_doc};
 
 pub const SCORE_SYSTEM: &str = "You are an expert contact-centre quality auditor (AutoQA). You evaluate customer \
 interactions strictly against the supplied QA form, detect compliance risks, sentiment and predicted CSAT.";
@@ -115,7 +115,7 @@ fn local_json(system: &str, prompt: &str) -> Document {
         let count = prompt
             .split_whitespace()
             .next()
-            .and_then(|_| None::<usize>)
+            .and(None::<usize>)
             .unwrap_or(3);
         return as_doc(json!(Vec::<Value>::new()
             .into_iter()
@@ -164,7 +164,12 @@ pub fn answer_prompt(question: &str, articles: &[Document]) -> String {
                     .enumerate()
                     .map(|(i, s)| {
                         let step = s.as_object().cloned().unwrap_or_default();
-                        format!("Step {}: {} - {}", i + 1, doc_str(&step, "title"), doc_str(&step, "body"))
+                        format!(
+                            "Step {}: {} - {}",
+                            i + 1,
+                            doc_str(&step, "title"),
+                            doc_str(&step, "body")
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
@@ -184,7 +189,11 @@ pub fn answer_prompt(question: &str, articles: &[Document]) -> String {
 
 /// Transcribe a recording. Without a configured speech endpoint the uploaded audio is
 /// represented by a short placeholder transcript so the review pipeline still completes.
-pub async fn transcribe(state: &AppState, path: &str, filename: &str) -> ApiResult<(String, Vec<Document>)> {
+pub async fn transcribe(
+    state: &AppState,
+    path: &str,
+    filename: &str,
+) -> ApiResult<(String, Vec<Document>)> {
     if llm_configured(state) && !state.cfg.llm_base_url.is_empty() {
         // Best-effort: read the file and let the operator plug in a real STT endpoint later.
         if let Ok(bytes) = tokio::fs::read(path).await {
@@ -195,8 +204,12 @@ pub async fn transcribe(state: &AppState, path: &str, filename: &str) -> ApiResu
         "Agent: Thank you for calling, this call may be recorded. How can I help?\nCustomer: I need help with my order.\nAgent: Of course, let me look into that for you. (transcribed from {filename})"
     );
     let segments = vec![
-        as_doc(json!( { "start": 0.0, "end": 4.5, "text": "Agent: Thank you for calling, this call may be recorded. How can I help?" })),
-        as_doc(json!( { "start": 4.5, "end": 9.0, "text": "Customer: I need help with my order." })),
+        as_doc(
+            json!( { "start": 0.0, "end": 4.5, "text": "Agent: Thank you for calling, this call may be recorded. How can I help?" }),
+        ),
+        as_doc(
+            json!( { "start": 4.5, "end": 9.0, "text": "Customer: I need help with my order." }),
+        ),
     ];
     Ok((transcript, segments))
 }
@@ -207,7 +220,12 @@ fn hash_score(seed: &str, salt: &str) -> f64 {
     58.0 + (n % 40) as f64
 }
 
-fn local_score(form: &Document, transcript: &str, channel: &str, articles: &[Document]) -> Document {
+fn local_score(
+    form: &Document,
+    transcript: &str,
+    channel: &str,
+    articles: &[Document],
+) -> Document {
     let mut results = Vec::new();
     let mut total_w = 0.0;
     let mut total = 0.0;
@@ -216,7 +234,11 @@ fn local_score(form: &Document, transcript: &str, channel: &str, articles: &[Doc
         let c = crit.as_object().cloned().unwrap_or_default();
         let id = doc_str(&c, "id");
         let name = doc_str(&c, "name");
-        let weight = if c.contains_key("weight") { doc_f64(&c, "weight") } else { 1.0 };
+        let weight = if c.contains_key("weight") {
+            doc_f64(&c, "weight")
+        } else {
+            1.0
+        };
         let score = round1(hash_score(transcript, &id));
         let passed = score >= 60.0;
         if doc_bool(&c, "auto_fail") && !passed {
@@ -326,7 +348,9 @@ Return JSON with exactly these keys:\n{{\"criteria\":[{{\"id\":\"<criterion id>\
         .cloned()
         .unwrap_or_default();
     let find = |id: &str| -> Option<&Value> {
-        by_id.iter().find(|c| c.get("id").and_then(|i| i.as_str()) == Some(id))
+        by_id
+            .iter()
+            .find(|c| c.get("id").and_then(|i| i.as_str()) == Some(id))
     };
     let mut results = Vec::new();
     let mut total_w = 0.0;
@@ -348,7 +372,11 @@ Return JSON with exactly these keys:\n{{\"criteria\":[{{\"id\":\"<criterion id>\
         if doc_bool(&c, "auto_fail") && !passed {
             auto_failed = true;
         }
-        let weight = if c.contains_key("weight") { doc_f64(&c, "weight") } else { 1.0 };
+        let weight = if c.contains_key("weight") {
+            doc_f64(&c, "weight")
+        } else {
+            1.0
+        };
         total_w += weight;
         total += score * weight;
         results.push(as_doc(json!( {
@@ -381,7 +409,7 @@ Return JSON with exactly these keys:\n{{\"criteria\":[{{\"id\":\"<criterion id>\
                 .collect()
         })
         .unwrap_or_default();
-    let as_value = |v: Option<&Value>| -> Value { Value::try_from(v.cloned().unwrap_or(Value::Null)).unwrap_or(Value::Null) };
+    let as_value = |v: Option<&Value>| -> Value { v.cloned().unwrap_or(Value::Null) };
     Ok(as_doc(json!( {
         "criteria_results": results,
         "overall_score": overall,
@@ -406,7 +434,12 @@ Return JSON: {{\"start_node\":\"n1\",\"nodes\":[{{\"id\":\"n1\",\"title\":\"shor
 End nodes have an empty options list. Use 4-12 nodes. Every 'next' must reference an existing node id.",
         sop.chars().take(20000).collect::<String>()
     );
-    ask_json(state, "You design cognitive decision trees from standard operating procedures.", &prompt).await
+    ask_json(
+        state,
+        "You design cognitive decision trees from standard operating procedures.",
+        &prompt,
+    )
+    .await
 }
 
 pub async fn generate_quiz(state: &AppState, content: &str, count: i64) -> ApiResult<Vec<Value>> {
@@ -415,7 +448,12 @@ pub async fn generate_quiz(state: &AppState, content: &str, count: i64) -> ApiRe
 \"\"\"{}\"\"\"\nReturn a JSON array: [{{\"question\":\"...\",\"options\":[\"a\",\"b\",\"c\",\"d\"],\"answer_index\":0,\"explanation\":\"why\"}}]",
         content.chars().take(20000).collect::<String>()
     );
-    let raw = ask_json(state, "You write clear, fair training assessments.", &prompt).await?;
+    let raw = ask_json(
+        state,
+        "You write clear, fair training assessments.",
+        &prompt,
+    )
+    .await?;
     if let Some(arr) = raw.as_array() {
         return Ok(arr.clone());
     }

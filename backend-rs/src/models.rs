@@ -103,6 +103,10 @@ pub struct FormIn {
     #[serde(default = "all_channel")]
     pub channel: String,
     #[serde(default)]
+    pub form_id: Option<String>,
+    #[serde(default)]
+    pub process_name: Option<String>,
+    #[serde(default)]
     pub criteria: Vec<Criterion>,
 }
 

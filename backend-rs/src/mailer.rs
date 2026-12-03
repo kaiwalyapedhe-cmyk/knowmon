@@ -62,10 +62,7 @@ pub async fn send_email(
     let builder = if cfg.username.is_empty() {
         builder
     } else {
-        builder.credentials(Credentials::new(
-            cfg.username.clone(),
-            cfg.password.clone(),
-        ))
+        builder.credentials(Credentials::new(cfg.username.clone(), cfg.password.clone()))
     };
     let mailer = builder.build();
     mailer

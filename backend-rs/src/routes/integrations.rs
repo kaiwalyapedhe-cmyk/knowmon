@@ -12,7 +12,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/integrations", get(get_integrations))
@@ -60,8 +59,14 @@ async fn save_ldap(
         ("LDAP_URL".into(), Some(body.url.trim().to_string())),
         ("LDAP_BASE_DN".into(), Some(body.base_dn.trim().to_string())),
         ("LDAP_BIND_DN".into(), Some(body.bind_dn.trim().to_string())),
-        ("LDAP_USER_FILTER".into(), Some(body.user_filter.trim().to_string())),
-        ("LDAP_TEAM_LEAD_GROUP_DN".into(), Some(body.team_lead_group_dn.trim().to_string())),
+        (
+            "LDAP_USER_FILTER".into(),
+            Some(body.user_filter.trim().to_string()),
+        ),
+        (
+            "LDAP_TEAM_LEAD_GROUP_DN".into(),
+            Some(body.team_lead_group_dn.trim().to_string()),
+        ),
     ];
     if let Some(pw) = body.bind_password.as_deref().filter(|p| !p.is_empty()) {
         updates.push(("LDAP_BIND_PASSWORD".into(), Some(pw.to_string())));
@@ -79,7 +84,9 @@ async fn save_ldap(
             integrations.ldap.bind_password = pw;
         }
     }
-    Ok(Json(json!({ "status": "success", "message": "LDAP configuration saved" })))
+    Ok(Json(
+        json!({ "status": "success", "message": "LDAP configuration saved" }),
+    ))
 }
 
 async fn test_ldap(
@@ -112,9 +119,18 @@ async fn save_smtp(
     let mut updates: Vec<(String, Option<String>)> = vec![
         ("SMTP_HOST".into(), Some(body.host.trim().to_string())),
         ("SMTP_PORT".into(), Some(body.port.to_string())),
-        ("SMTP_SECURITY".into(), Some(body.security.trim().to_lowercase())),
-        ("SMTP_USERNAME".into(), Some(body.username.trim().to_string())),
-        ("SMTP_FROM".into(), Some(body.from_address.trim().to_string())),
+        (
+            "SMTP_SECURITY".into(),
+            Some(body.security.trim().to_lowercase()),
+        ),
+        (
+            "SMTP_USERNAME".into(),
+            Some(body.username.trim().to_string()),
+        ),
+        (
+            "SMTP_FROM".into(),
+            Some(body.from_address.trim().to_string()),
+        ),
     ];
     if let Some(pw) = body.password.as_deref().filter(|p| !p.is_empty()) {
         updates.push(("SMTP_PASSWORD".into(), Some(pw.to_string())));
@@ -132,7 +148,9 @@ async fn save_smtp(
             integrations.smtp.password = pw;
         }
     }
-    Ok(Json(json!({ "status": "success", "message": "SMTP configuration saved" })))
+    Ok(Json(
+        json!({ "status": "success", "message": "SMTP configuration saved" }),
+    ))
 }
 
 async fn test_smtp(
@@ -152,7 +170,7 @@ async fn test_smtp(
     let recipient = body.recipient.trim().to_string();
     mailer::send_email(
         &cfg,
-        &[recipient.clone()],
+        std::slice::from_ref(&recipient),
         "Cadence CX — SMTP Test Email",
         "<p>This is a test email sent from Cadence CX to verify your SMTP configuration.</p>",
         "This is a test email sent from Cadence CX to verify your SMTP configuration.",

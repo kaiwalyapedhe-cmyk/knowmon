@@ -40,7 +40,9 @@ export default function ClerkAuthProvider({ children }) {
           if (cfg.enabled) return cancelled || setConfig(cfg);
           if (cfg.enabled === false) return cancelled || setConfig({ enabled: false });
         }
-      } catch {}
+      } catch (_err) {
+        // Retry until backend finishes booting
+      }
       if (cancelled) return;
       if (attempt >= 5) return setConfig({ enabled: false });
       setTimeout(() => load(attempt + 1), 1000);

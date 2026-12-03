@@ -5,9 +5,10 @@ use crate::ai;
 use crate::auth::{is_staff, role_of, Member, Qa, Staff};
 use crate::db::{self, Query as DbQuery};
 use crate::error::{ApiResult, AppError};
-use crate::models::{AskIn, ArticleIn, FeedbackIn, NoteIn, ReviewerIn};
+use crate::models::{ArticleIn, AskIn, FeedbackIn, NoteIn, ReviewerIn};
 use crate::state::AppState;
 use crate::util::*;
+use crate::util::{as_doc, Document};
 use axum::extract::{Path, Query as QueryParams, State};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -17,7 +18,6 @@ use futures::stream;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
-use crate::util::{Document, as_doc};
 
 const ARTICLE_STATUSES: [&str; 5] = ["draft", "in_review", "approved", "published", "archived"];
 const SNAPSHOT_FIELDS: [&str; 8] = [
@@ -34,19 +34,28 @@ const SNAPSHOT_FIELDS: [&str; 8] = [
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/kb/articles", get(list_articles).post(create_article))
-        .route("/kb/articles/:aid", get(get_article).put(update_article).delete(delete_article))
+        .route(
+            "/kb/articles/:aid",
+            get(get_article).put(update_article).delete(delete_article),
+        )
         .route("/kb/categories", get(categories))
         .route("/kb/ask", post(ask))
         .route("/kb/governance", get(governance))
         .route("/kb/articles/:aid/versions", get(list_versions))
         .route("/kb/articles/:aid/versions/:vid", get(get_version))
-        .route("/kb/articles/:aid/versions/:vid/restore", post(restore_version))
+        .route(
+            "/kb/articles/:aid/versions/:vid/restore",
+            post(restore_version),
+        )
         .route("/kb/articles/:aid/submit", post(submit_for_review))
         .route("/kb/articles/:aid/approve", post(approve))
         .route("/kb/articles/:aid/publish", post(publish))
         .route("/kb/articles/:aid/archive", post(archive))
         .route("/kb/articles/:aid/reopen", post(reopen))
-        .route("/kb/articles/:aid/feedback", get(list_feedback).post(feedback))
+        .route(
+            "/kb/articles/:aid/feedback",
+            get(list_feedback).post(feedback),
+        )
         .route("/kb/articles/:aid/audit", get(article_audit_log))
         .route("/public/kb", get(public_articles))
         .route("/public/kb/:aid", get(public_article))
@@ -89,7 +98,10 @@ fn visible_to(article: &Document, member: &Document) -> bool {
         return false;
     }
     let roles = doc_array(article, "allowed_roles");
-    roles.is_empty() || roles.iter().any(|r| r.as_str() == Some(role_of(member).as_str()))
+    roles.is_empty()
+        || roles
+            .iter()
+            .any(|r| r.as_str() == Some(role_of(member).as_str()))
 }
 
 async fn article_audit(
@@ -150,20 +162,28 @@ fn article_doc(body: &ArticleIn, defaults: Document) -> Document {
         body.steps
             .iter()
             .map(|s| {
-                Value::from(as_doc(json!( { "title": &s.title, "body": &s.body, "image_url": &s.image_url })))
+                Value::from(as_doc(
+                    json!( { "title": &s.title, "body": &s.body, "image_url": &s.image_url }),
+                ))
             })
             .collect::<Vec<_>>(),
     );
     article.insert(
         "tags",
-        body.tags.iter().map(|t| Value::String(t.clone())).collect::<Vec<_>>(),
+        body.tags
+            .iter()
+            .map(|t| Value::String(t.clone()))
+            .collect::<Vec<_>>(),
     );
     article.insert("self_service".to_string(), body.self_service);
     article.insert("review_date".to_string(), &body.review_date);
     article.insert("expires_at".to_string(), &body.expires_at);
     article.insert(
         "allowed_roles",
-        body.allowed_roles.iter().map(|r| Value::String(r.clone())).collect::<Vec<_>>(),
+        body.allowed_roles
+            .iter()
+            .map(|r| Value::String(r.clone()))
+            .collect::<Vec<_>>(),
     );
     article
 }
@@ -185,7 +205,9 @@ fn article_query(q: &str, category: &str, extra: Document) -> Document {
         query.insert("category".to_string(), category);
     }
     if !q.is_empty() {
-        let rx = Value::from(as_doc(json!( { "$regex": escape_regex(q), "$options": "i" })));
+        let rx = Value::from(as_doc(
+            json!( { "$regex": escape_regex(q), "$options": "i" }),
+        ));
         query.insert(
             "$or",
             vec![
@@ -232,7 +254,7 @@ fn rank_articles(q: &str, arts: &[Document], k: usize) -> Vec<Document> {
             (score, a)
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|b| std::cmp::Reverse(b.0));
     scored
         .into_iter()
         .filter(|(s, _)| *s > 0)
@@ -280,10 +302,14 @@ async fn list_articles(
     let docs = db::find(
         &st.db,
         "articles",
-        DbQuery::new(query).sort(as_doc(json!( { "updated_at": -1 }))).limit(500),
+        DbQuery::new(query)
+            .sort(as_doc(json!( { "updated_at": -1 })))
+            .limit(500),
     )
     .await?;
-    Ok(Json(docs.into_iter().filter(|d| visible_to(d, &m)).collect()))
+    Ok(Json(
+        docs.into_iter().filter(|d| visible_to(d, &m)).collect(),
+    ))
 }
 
 async fn categories(State(st): State<AppState>) -> ApiResult<Json<Vec<String>>> {
@@ -354,7 +380,11 @@ async fn update_article(
         &st.db,
         &current,
         &m,
-        if note.is_empty() { "Before edit" } else { &note },
+        if note.is_empty() {
+            "Before edit"
+        } else {
+            &note
+        },
     )
     .await?;
     let mut set = article_doc(&body, Document::new());
@@ -412,13 +442,19 @@ async fn describe_answer(
                 events.push(as_doc(json!({ "type": "delta", "text": chunk })));
             }
         }
-        Err(err) => events.push(as_doc(json!({ "type": "error", "text": err.detail.chars().take(200).collect::<String>() }))),
+        Err(err) => events.push(as_doc(
+            json!({ "type": "error", "text": err.detail.chars().take(200).collect::<String>() }),
+        )),
     }
     events.push(as_doc(json!({ "type": "done" })));
     Ok(sse_response(events))
 }
 
-async fn ask(State(st): State<AppState>, Member(m): Member, Json(body): Json<AskIn>) -> ApiResult<Response> {
+async fn ask(
+    State(st): State<AppState>,
+    Member(m): Member,
+    Json(body): Json<AskIn>,
+) -> ApiResult<Response> {
     if body.question.trim().len() < 2 {
         return Err(AppError::bad("Ask a question"));
     }
@@ -451,13 +487,18 @@ async fn public_articles(
         db::find(
             &st.db,
             "articles",
-            DbQuery::new(query).project(as_doc(json!( { "created_by": 0 }))).limit(200),
+            DbQuery::new(query)
+                .project(as_doc(json!( { "created_by": 0 })))
+                .limit(200),
         )
         .await?,
     ))
 }
 
-async fn public_article(State(st): State<AppState>, Path(aid): Path<String>) -> ApiResult<Json<Document>> {
+async fn public_article(
+    State(st): State<AppState>,
+    Path(aid): Path<String>,
+) -> ApiResult<Json<Document>> {
     let doc = db::find_one(
         &st.db,
         "articles",
@@ -491,11 +532,39 @@ async fn public_ask(State(st): State<AppState>, Json(body): Json<AskIn>) -> ApiR
 
 // ---------- governance ----------
 
+fn top_feedback_articles(normalized: &[Document]) -> Vec<Document> {
+    let mut rated: Vec<&Document> = normalized
+        .iter()
+        .filter(|a| doc_i64(a, "helpful_count") + doc_i64(a, "not_helpful_count") > 0)
+        .collect();
+    rated.sort_by_key(|a| {
+        std::cmp::Reverse(doc_i64(a, "helpful_count") + doc_i64(a, "not_helpful_count"))
+    });
+    rated.iter().take(20).map(|a| {
+        let votes = doc_i64(a, "helpful_count") + doc_i64(a, "not_helpful_count");
+        as_doc(json!({
+            "id": doc_str(a, "id"), "title": doc_str(a, "title"),
+            "helpful_count": doc_i64(a, "helpful_count"), "not_helpful_count": doc_i64(a, "not_helpful_count"),
+            "helpful_rate": if votes > 0 { round1(100.0 * doc_i64(a, "helpful_count") as f64 / votes as f64) } else { 0.0 },
+        }))
+    }).collect()
+}
+
+fn stale_published_articles(published: &[&Document]) -> Vec<Document> {
+    let mut sorted = published.to_vec();
+    sorted.sort_by_key(|a| doc_i64(a, "views"));
+    sorted.iter().take(10).map(|a| {
+        as_doc(json!({ "id": doc_str(a, "id"), "title": doc_str(a, "title"), "views": doc_i64(a, "views"), "status": doc_str(a, "status") }))
+    }).collect()
+}
+
 async fn governance(State(st): State<AppState>, Staff(_m): Staff) -> ApiResult<Json<Value>> {
     let arts = db::find(
         &st.db,
         "articles",
-        DbQuery::new(Document::new()).project(as_doc(json!( { "content": 0, "steps": 0 }))).limit(5000),
+        DbQuery::new(Document::new())
+            .project(as_doc(json!({ "content": 0, "steps": 0 })))
+            .limit(5000),
     )
     .await?;
     let today = today_iso();
@@ -513,87 +582,61 @@ async fn governance(State(st): State<AppState>, Staff(_m): Staff) -> ApiResult<J
     for status in ARTICLE_STATUSES {
         counts.insert(
             status.to_string(),
-            json!(normalized.iter().filter(|a| doc_str(a, "status") == status).count()),
+            json!(normalized
+                .iter()
+                .filter(|a| doc_str(a, "status") == status)
+                .count()),
         );
     }
-    let expiring: Vec<&Document> = normalized
+    let mut expiring: Vec<&Document> = normalized
         .iter()
         .filter(|a| {
             let e = doc_str(a, "expires_at");
-            !e.is_empty() && today.as_str() <= short_date(&e).as_str() && short_date(&e).as_str() <= soon.as_str()
+            !e.is_empty()
+                && today.as_str() <= short_date(&e).as_str()
+                && short_date(&e).as_str() <= soon.as_str()
         })
         .collect();
-    let overdue_review: Vec<&Document> = normalized
+    expiring.sort_by_key(|a| doc_str(a, "expires_at"));
+    let mut overdue: Vec<&Document> = normalized
         .iter()
         .filter(|a| {
             let r = doc_str(a, "review_date");
-            !r.is_empty() && short_date(&r).as_str() < today.as_str() && doc_str(a, "status") != "archived"
+            !r.is_empty()
+                && short_date(&r).as_str() < today.as_str()
+                && doc_str(a, "status") != "archived"
         })
         .collect();
-    let published: Vec<&Document> = normalized.iter().filter(|a| doc_str(a, "status") == "published").collect();
-    let rated: Vec<&Document> = normalized
+    overdue.sort_by_key(|a| doc_str(a, "review_date"));
+    let published: Vec<&Document> = normalized
         .iter()
-        .filter(|a| doc_i64(a, "helpful_count") + doc_i64(a, "not_helpful_count") > 0)
+        .filter(|a| doc_str(a, "status") == "published")
         .collect();
-    let feedback: Vec<Document> = {
-        let mut sorted = rated.clone();
-        sorted.sort_by(|a, b| {
-            (doc_i64(b, "helpful_count") + doc_i64(b, "not_helpful_count"))
-                .cmp(&(doc_i64(a, "helpful_count") + doc_i64(a, "not_helpful_count")))
-        });
-        sorted
-            .iter()
-            .take(20)
-            .map(|a| {
-                let votes = doc_i64(a, "helpful_count") + doc_i64(a, "not_helpful_count");
-                as_doc(json!({
-                    "id": doc_str(a, "id"),
-                    "title": doc_str(a, "title"),
-                    "helpful_count": doc_i64(a, "helpful_count"),
-                    "not_helpful_count": doc_i64(a, "not_helpful_count"),
-                    "helpful_rate": if votes > 0 { round1(100.0 * doc_i64(a, "helpful_count") as f64 / votes as f64) } else { 0.0 },
-                }))
-            })
-            .collect()
-    };
-    let mut stale_sorted = published.clone();
-    stale_sorted.sort_by_key(|a| doc_i64(a, "views"));
-    let stale: Vec<Document> = stale_sorted
+    let mut awaiting: Vec<&Document> = normalized
         .iter()
-        .take(10)
-        .map(|a| {
-            as_doc(json!({
-                "id": doc_str(a, "id"),
-                "title": doc_str(a, "title"),
-                "views": doc_i64(a, "views"),
-                "status": doc_str(a, "status"),
-            }))
-        })
+        .filter(|a| doc_str(a, "status") == "in_review")
         .collect();
-    let mut awaiting: Vec<&Document> = normalized.iter().filter(|a| doc_str(a, "status") == "in_review").collect();
     awaiting.sort_by_key(|a| doc_str(a, "updated_at"));
-    let mut ready: Vec<&Document> = normalized.iter().filter(|a| doc_str(a, "status") == "approved").collect();
+    let mut ready: Vec<&Document> = normalized
+        .iter()
+        .filter(|a| doc_str(a, "status") == "approved")
+        .collect();
     ready.sort_by_key(|a| doc_str(a, "updated_at"));
-    let mut expiring_sorted = expiring;
-    expiring_sorted.sort_by_key(|a| doc_str(a, "expires_at"));
-    let mut overdue_sorted = overdue_review;
-    overdue_sorted.sort_by_key(|a| doc_str(a, "review_date"));
 
     Ok(Json(json!({
         "counts": counts,
         "awaiting_approval": awaiting.iter().map(|a| to_json(a)).collect::<Vec<_>>(),
         "ready_to_publish": ready.iter().map(|a| to_json(a)).collect::<Vec<_>>(),
-        "expiring": expiring_sorted.iter().map(|a| to_json(a)).collect::<Vec<_>>(),
-        "overdue_review": overdue_sorted.iter().map(|a| to_json(a)).collect::<Vec<_>>(),
-        "feedback": feedback,
-        "stale": stale,
+        "expiring": expiring.iter().map(|a| to_json(a)).collect::<Vec<_>>(),
+        "overdue_review": overdue.iter().map(|a| to_json(a)).collect::<Vec<_>>(),
+        "feedback": top_feedback_articles(&normalized),
+        "stale": stale_published_articles(&published),
         "totals": {
-            "articles": normalized.len(),
-            "published": published.len(),
+            "articles": normalized.len(), "published": published.len(),
             "drafts": normalized.iter().filter(|a| doc_str(a, "status") == "draft").count(),
             "feedback_votes": normalized.iter().map(|a| doc_i64(a, "helpful_count") + doc_i64(a, "not_helpful_count")).sum::<i64>(),
         },
-        "recent_audit": db::find(&st.db, "kb_audit", DbQuery::new(Document::new()).sort(as_doc(json!( { "at": -1 }))).limit(20)).await?,
+        "recent_audit": db::find(&st.db, "kb_audit", DbQuery::new(Document::new()).sort(as_doc(json!({ "at": -1 }))).limit(20)).await?,
     })))
 }
 
@@ -607,7 +650,9 @@ async fn list_versions(
         db::find(
             &st.db,
             "article_versions",
-            DbQuery::new(as_doc(json!( { "article_id": &aid }))).sort(as_doc(json!( { "version": -1 }))).limit(200),
+            DbQuery::new(as_doc(json!( { "article_id": &aid })))
+                .sort(as_doc(json!( { "version": -1 })))
+                .limit(200),
         )
         .await?,
     ))
@@ -620,9 +665,13 @@ async fn get_version(
 ) -> ApiResult<Json<Document>> {
     db::get_or_404(&st.db, "articles", as_doc(json!( { "id": &aid }))).await?;
     Ok(Json(
-        db::find_one(&st.db, "article_versions", as_doc(json!( { "id": &vid, "article_id": &aid })))
-            .await?
-            .ok_or_else(|| AppError::not_found("Version not found"))?,
+        db::find_one(
+            &st.db,
+            "article_versions",
+            as_doc(json!( { "id": &vid, "article_id": &aid })),
+        )
+        .await?
+        .ok_or_else(|| AppError::not_found("Version not found"))?,
     ))
 }
 
@@ -632,17 +681,30 @@ async fn restore_version(
     Path((aid, vid)): Path<(String, String)>,
     Json(body): Json<NoteIn>,
 ) -> ApiResult<Json<Document>> {
-    let version = db::find_one(&st.db, "article_versions", as_doc(json!( { "id": &vid, "article_id": &aid })))
-        .await?
-        .ok_or_else(|| AppError::not_found("Version not found"))?;
+    let version = db::find_one(
+        &st.db,
+        "article_versions",
+        as_doc(json!( { "id": &vid, "article_id": &aid })),
+    )
+    .await?
+    .ok_or_else(|| AppError::not_found("Version not found"))?;
     let article = db::get_or_404(&st.db, "articles", as_doc(json!( { "id": &aid }))).await?;
     let version_no = doc_i64(&version, "version");
-    snapshot_article(&st.db, &article, &m, &format!("Before restoring v{version_no}")).await?;
+    snapshot_article(
+        &st.db,
+        &article,
+        &m,
+        &format!("Before restoring v{version_no}"),
+    )
+    .await?;
     let mut set = Document::new();
     for field in SNAPSHOT_FIELDS {
         set.insert(field, version.get(field).cloned().unwrap_or(Value::Null));
     }
-    set.insert("version".to_string(), doc_i64(&article, "version").max(1) + 1);
+    set.insert(
+        "version".to_string(),
+        doc_i64(&article, "version").max(1) + 1,
+    );
     set.insert("updated_at".to_string(), now());
     db::set_fields(&st.db, "articles", as_doc(json!( { "id": &aid })), set).await?;
     let note = if body.note.is_empty() {
@@ -650,7 +712,15 @@ async fn restore_version(
     } else {
         body.note
     };
-    article_audit(&st.db, &aid, "restored", &m, &note, Some(as_doc(json!( { "version": version_no })))).await?;
+    article_audit(
+        &st.db,
+        &aid,
+        "restored",
+        &m,
+        &note,
+        Some(as_doc(json!( { "version": version_no }))),
+    )
+    .await?;
     Ok(Json(
         db::get_or_404(&st.db, "articles", as_doc(json!( { "id": &aid }))).await?,
     ))
@@ -665,23 +735,37 @@ async fn submit_for_review(
     let article = db::get_or_404(&st.db, "articles", as_doc(json!( { "id": &aid }))).await?;
     let status = {
         let s = doc_str(&article, "status");
-        if s.is_empty() { "published".to_string() } else { s }
+        if s.is_empty() {
+            "published".to_string()
+        } else {
+            s
+        }
     };
     if status != "draft" && status != "archived" {
-        return Err(AppError::conflict("Only drafts or archived articles can be submitted"));
+        return Err(AppError::conflict(
+            "Only drafts or archived articles can be submitted",
+        ));
     }
     let note = body.note.clone();
     let mut reviewer = Document::new();
     if !body.reviewer_id.is_empty() {
-        reviewer = db::find_one(&st.db, "users", as_doc(json!( { "user_id": &body.reviewer_id })))
-            .await?
-            .ok_or_else(|| AppError::bad("Unknown reviewer"))?;
+        reviewer = db::find_one(
+            &st.db,
+            "users",
+            as_doc(json!( { "user_id": &body.reviewer_id })),
+        )
+        .await?
+        .ok_or_else(|| AppError::bad("Unknown reviewer"))?;
     }
     snapshot_article(
         &st.db,
         &article,
         &m,
-        if note.is_empty() { "Submitted for review" } else { &note },
+        if note.is_empty() {
+            "Submitted for review"
+        } else {
+            &note
+        },
     )
     .await?;
     db::set_fields(
@@ -720,7 +804,9 @@ async fn approve(
 ) -> ApiResult<Json<Document>> {
     let article = db::get_or_404(&st.db, "articles", as_doc(json!( { "id": &aid }))).await?;
     if doc_str(&article, "status") != "in_review" {
-        return Err(AppError::conflict("Only articles in review can be approved"));
+        return Err(AppError::conflict(
+            "Only articles in review can be approved",
+        ));
     }
     db::set_fields(
         &st.db,
@@ -749,17 +835,25 @@ async fn publish(
     let article = db::get_or_404(&st.db, "articles", as_doc(json!( { "id": &aid }))).await?;
     let status = doc_str(&article, "status");
     if status != "approved" && status != "published" {
-        return Err(AppError::conflict("Approve the article before publishing it"));
+        return Err(AppError::conflict(
+            "Approve the article before publishing it",
+        ));
     }
     let published_at = {
         let existing = doc_str(&article, "published_at");
-        if existing.is_empty() { now() } else { existing }
+        if existing.is_empty() {
+            now()
+        } else {
+            existing
+        }
     };
     db::set_fields(
         &st.db,
         "articles",
         as_doc(json!( { "id": &aid })),
-        as_doc(json!( { "status": "published", "published_at": published_at, "updated_at": now() })),
+        as_doc(
+            json!( { "status": "published", "published_at": published_at, "updated_at": now() }),
+        ),
     )
     .await?;
     article_audit(&st.db, &aid, "published", &m, &body.note, None).await?;
@@ -779,7 +873,13 @@ async fn archive(
         return Err(AppError::conflict("Already archived"));
     }
     let note = body.note.clone();
-    snapshot_article(&st.db, &article, &m, if note.is_empty() { "Archived" } else { &note }).await?;
+    snapshot_article(
+        &st.db,
+        &article,
+        &m,
+        if note.is_empty() { "Archived" } else { &note },
+    )
+    .await?;
     db::set_fields(
         &st.db,
         "articles",
@@ -853,8 +953,18 @@ async fn feedback(
             db::insert(&st.db, "kb_feedback", new_entry).await?;
         }
     }
-    let helpful = db::count(&st.db, "kb_feedback", as_doc(json!( { "article_id": &aid, "helpful": true }))).await?;
-    let unhelpful = db::count(&st.db, "kb_feedback", as_doc(json!( { "article_id": &aid, "helpful": false }))).await?;
+    let helpful = db::count(
+        &st.db,
+        "kb_feedback",
+        as_doc(json!( { "article_id": &aid, "helpful": true })),
+    )
+    .await?;
+    let unhelpful = db::count(
+        &st.db,
+        "kb_feedback",
+        as_doc(json!( { "article_id": &aid, "helpful": false })),
+    )
+    .await?;
     db::set_fields(
         &st.db,
         "articles",
@@ -879,7 +989,9 @@ async fn list_feedback(
         db::find(
             &st.db,
             "kb_feedback",
-            DbQuery::new(as_doc(json!( { "article_id": &aid }))).sort(as_doc(json!( { "at": -1 }))).limit(500),
+            DbQuery::new(as_doc(json!( { "article_id": &aid })))
+                .sort(as_doc(json!( { "at": -1 })))
+                .limit(500),
         )
         .await?,
     ))
@@ -895,7 +1007,9 @@ async fn article_audit_log(
         db::find(
             &st.db,
             "kb_audit",
-            DbQuery::new(as_doc(json!( { "article_id": &aid }))).sort(as_doc(json!( { "at": -1 }))).limit(200),
+            DbQuery::new(as_doc(json!( { "article_id": &aid })))
+                .sort(as_doc(json!( { "at": -1 })))
+                .limit(200),
         )
         .await?,
     ))

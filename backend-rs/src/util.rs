@@ -1,8 +1,8 @@
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::map::Entry;
-use std::ops::{Deref, DerefMut};
 pub use serde_json::{json, Map, Value};
+use std::ops::{Deref, DerefMut};
 use uuid::Uuid;
 
 /// A JSON object: PostgreSQL stores it as `jsonb`.
@@ -215,10 +215,42 @@ pub fn as_doc(v: Value) -> Document {
     Document::from_value(v)
 }
 
-pub const ROLES: [&str; 4] = ["admin", "qa_auditor", "team_lead", "agent"];
+pub const ROLES: [&str; 12] = [
+    "super_admin",
+    "org_admin",
+    "admin",
+    "client_admin",
+    "ops_manager",
+    "qa_manager",
+    "qa_auditor",
+    "team_lead",
+    "trainer",
+    "knowledge_manager",
+    "auditor",
+    "agent",
+];
 pub const DEFAULT_ROLE: &str = "agent";
-pub const STAFF: [&str; 3] = ["admin", "qa_auditor", "team_lead"];
-pub const QA: [&str; 2] = ["admin", "qa_auditor"];
+pub const STAFF: [&str; 11] = [
+    "super_admin",
+    "org_admin",
+    "admin",
+    "client_admin",
+    "ops_manager",
+    "qa_manager",
+    "qa_auditor",
+    "team_lead",
+    "trainer",
+    "knowledge_manager",
+    "auditor",
+];
+pub const QA: [&str; 5] = [
+    "super_admin",
+    "org_admin",
+    "admin",
+    "qa_manager",
+    "qa_auditor",
+];
+pub const ADMIN_ROLES: [&str; 4] = ["super_admin", "org_admin", "admin", "client_admin"];
 pub const CHANNELS: [&str; 5] = ["voice", "email", "chat", "whatsapp", "in_store"];
 pub const LDAP_ISSUER: &str = "cadence-ldap";
 
@@ -232,9 +264,15 @@ pub fn new_id() -> String {
 
 pub fn rank(role: &str) -> i32 {
     match role {
-        "admin" => 4,
-        "qa_auditor" => 3,
-        "team_lead" => 2,
+        "super_admin" => 10,
+        "org_admin" => 9,
+        "admin" => 8,
+        "client_admin" => 7,
+        "ops_manager" => 6,
+        "qa_manager" => 5,
+        "qa_auditor" => 4,
+        "team_lead" | "trainer" | "knowledge_manager" => 3,
+        "auditor" => 2,
         "agent" => 1,
         _ => 0,
     }

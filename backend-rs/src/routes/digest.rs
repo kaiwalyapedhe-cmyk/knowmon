@@ -7,12 +7,12 @@ use crate::ldap;
 use crate::mailer;
 use crate::state::AppState;
 use crate::util::*;
+use crate::util::{as_doc, Document};
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
-use crate::util::{Document, as_doc};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -50,8 +50,10 @@ async fn recipients(state: &AppState) -> Vec<String> {
     if let Ok(docs) = db::find(
         &state.db,
         "users",
-        DbQuery::new(as_doc(json!( { "env": { "$in": [state.env_name(), Value::Null] },
-                             "email": { "$nin": [Value::Null, ""] } }))),
+        DbQuery::new(as_doc(
+            json!( { "env": { "$in": [state.env_name(), Value::Null] },
+                             "email": { "$nin": [Value::Null, ""] } }),
+        )),
     )
     .await
     {
@@ -81,42 +83,13 @@ fn escape_html(input: &str) -> String {
         .replace('"', "&quot;")
 }
 
-pub async fn build_digest(state: &AppState, base: &str) -> ApiResult<Document> {
-    let now_ist = chrono::Utc::now() + chrono::Duration::minutes(330);
-    let day = now_ist.date_naive();
-    let day_start_ist = day
-        .and_hms_opt(0, 0, 0)
-        .and_then(|naive| naive.and_local_timezone(chrono::Utc).single())
-        .unwrap_or_else(chrono::Utc::now);
-    let start = day_start_ist - chrono::Duration::minutes(330);
-    let end = start + chrono::Duration::days(1);
-    let items = db::find(
-        &state.db,
-        "interactions",
-        DbQuery::new(as_doc(json!( {
-            "status": "scored",
-            "created_at": {
-                "$gte": start.to_rfc3339_opts(chrono::SecondsFormat::Micros, false),
-                "$lt": end.to_rfc3339_opts(chrono::SecondsFormat::Micros, false),
-            }
-        })))
-        .project(as_doc(json!( { "transcript": 0, "segments": 0 })))
-        .limit(5000),
-    )
-    .await?;
-    let n = items.len();
-    let scores: Vec<f64> = items.iter().map(|i| doc_f64(i, "overall_score")).collect();
-    let avg = avg(&scores);
-    let mut lowest: Vec<Document> = items.clone();
-    lowest.sort_by(|a, b| {
-        doc_f64(a, "overall_score")
-            .partial_cmp(&doc_f64(b, "overall_score"))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    lowest.truncate(5);
-    let mut flags: Vec<Document> = Vec::new();
-    for i in items.iter() {
-        for f in doc_array(i, "compliance_flags").iter().filter_map(|f| f.as_object()) {
+fn collect_digest_flags(items: &[Document]) -> Vec<Document> {
+    let mut flags = Vec::new();
+    for i in items {
+        for f in doc_array(i, "compliance_flags")
+            .iter()
+            .filter_map(|f| f.as_object())
+        {
             flags.push(as_doc(json!({
                 "agent": doc_str(i, "agent_name"),
                 "id": doc_str(i, "id"),
@@ -125,57 +98,52 @@ pub async fn build_digest(state: &AppState, base: &str) -> ApiResult<Document> {
             })));
         }
     }
-    let auto_fails = items.iter().filter(|i| doc_bool(*i, "auto_failed")).count();
-    let open_disputes = db::count(&state.db, "interactions", as_doc(json!( { "dispute.status": "open" }))).await?;
+    flags
+}
 
+struct DigestMeta {
+    day: chrono::NaiveDate,
+    n: usize,
+    avg_score: f64,
+    auto_fails: usize,
+    open_disputes: u64,
+}
+
+fn render_digest_html(
+    base: &str,
+    meta: &DigestMeta,
+    lowest: &[Document],
+    flags: &[Document],
+) -> String {
     let link = |id: &str| format!("{base}/interactions/{id}");
     let low_rows = if lowest.is_empty() {
         "<tr><td style='padding:8px'>No interactions scored today.</td></tr>".to_string()
     } else {
-        lowest
-            .iter()
-            .map(|i| {
-                format!(
-                    "<tr><td style='padding:8px;border-bottom:1px solid #E2E8F0'><a href='{}' style='color:#1B3F94'>{}</a></td>\
+        lowest.iter().map(|i| {
+            let score = if doc_bool(i, "auto_failed") { "AUTO-FAIL".into() } else { doc_f64(i, "overall_score").to_string() };
+            format!(
+                "<tr><td style='padding:8px;border-bottom:1px solid #E2E8F0'><a href='{}' style='color:#1B3F94'>{}</a></td>\
 <td style='padding:8px;border-bottom:1px solid #E2E8F0'>{}</td>\
 <td style='padding:8px;border-bottom:1px solid #E2E8F0;color:#E31E24;font-weight:700'>{}</td></tr>",
-                    link(&doc_str(i, "id")),
-                    escape_html(&doc_str(i, "agent_name")),
-                    escape_html(&doc_str(i, "channel")),
-                    if doc_bool(i, "auto_failed") {
-                        "AUTO-FAIL".to_string()
-                    } else {
-                        doc_f64(i, "overall_score").to_string()
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("")
+                link(&doc_str(i, "id")), escape_html(&doc_str(i, "agent_name")), escape_html(&doc_str(i, "channel")), score
+            )
+        }).collect::<Vec<_>>().join("")
     };
     let flag_rows = if flags.is_empty() {
         "<li>No compliance flags today.</li>".to_string()
     } else {
-        flags
-            .iter()
-            .take(20)
-            .map(|f| {
-                format!(
-                    "<li style='margin-bottom:6px'><b style='color:#E31E24'>{}</b> · {}: {} <a href='{}' style='color:#1B3F94'>review</a></li>",
-                    escape_html(f.get("severity").and_then(|v| v.as_str()).unwrap_or("").to_uppercase().as_str()),
-                    escape_html(f.get("agent").and_then(|v| v.as_str()).unwrap_or("")),
-                    escape_html(f.get("issue").and_then(|v| v.as_str()).unwrap_or("")),
-                    link(f.get("id").and_then(|v| v.as_str()).unwrap_or("")),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("")
+        flags.iter().take(20).map(|f| {
+            format!(
+                "<li style='margin-bottom:6px'><b style='color:#E31E24'>{}</b> · {}: {} <a href='{}' style='color:#1B3F94'>review</a></li>",
+                escape_html(&doc_str(f, "severity").to_uppercase()), escape_html(&doc_str(f, "agent")),
+                escape_html(&doc_str(f, "issue")), link(&doc_str(f, "id")),
+            )
+        }).collect::<Vec<_>>().join("")
     };
     let kpi = |label: &str, value: String| {
-        format!(
-            "<td style='padding:12px;background:#F4F6FB;border-radius:8px'><div style='font-size:11px;color:#E31E24;font-weight:700;letter-spacing:2px;text-transform:uppercase'>{label}</div><div style='font-size:22px;color:#16357F;font-weight:800'>{value}</div></td>"
-        )
+        format!("<td style='padding:12px;background:#F4F6FB;border-radius:8px'><div style='font-size:11px;color:#E31E24;font-weight:700;letter-spacing:2px;text-transform:uppercase'>{label}</div><div style='font-size:22px;color:#16357F;font-weight:800'>{value}</div></td>")
     };
-    let body = format!(
+    format!(
         "<base target=\"_blank\"><div style=\"font-family:Arial,sans-serif;max-width:640px;margin:auto;color:#1E293B\">\
 <div style=\"background:#1B3F94;padding:20px 24px;border-bottom:5px solid #E31E24\"><span style=\"color:#fff;font-size:22px;font-weight:800\">Cadence</span><span style=\"color:#FF5A5F;font-size:22px;font-weight:800\">CX</span>\
 <div style=\"color:#C7D2FE;font-size:12px;margin-top:4px\">Daily QA digest · {date}</div></div>\
@@ -183,52 +151,64 @@ pub async fn build_digest(state: &AppState, base: &str) -> ApiResult<Document> {
 <h3 style=\"color:#16357F\">Lowest scores today</h3><table style=\"width:100%;border-collapse:collapse;font-size:14px\">{low}</table>\
 <h3 style=\"color:#16357F\">Compliance flags ({flag_count})</h3><ul style=\"font-size:14px;padding-left:18px\">{flags}</ul>\
 <p style=\"margin-top:24px\"><a href=\"{base}/dashboard\" style=\"background:#E31E24;color:#fff;padding:10px 20px;border-radius:999px;text-decoration:none;font-weight:700\">Open dashboard</a></p></div></div>",
-        date = day.format("%d %B %Y"),
-        evaluated = kpi("Evaluated", n.to_string()),
-        avg = kpi("Avg score", format!("{avg}%")),
-        fails = kpi("Auto-fails", auto_fails.to_string()),
-        disputes = kpi("Open disputes", open_disputes.to_string()),
-        low = low_rows,
-        flag_count = flags.len(),
-        flags = flag_rows,
-        base = base,
-    );
+        date = meta.day.format("%d %B %Y"), evaluated = kpi("Evaluated", meta.n.to_string()),
+        avg = kpi("Avg score", format!("{}%", meta.avg_score)), fails = kpi("Auto-fails", meta.auto_fails.to_string()),
+        disputes = kpi("Open disputes", meta.open_disputes.to_string()), low = low_rows, flag_count = flags.len(), flags = flag_rows, base = base,
+    )
+}
+
+pub async fn build_digest(state: &AppState, base: &str) -> ApiResult<Document> {
+    let now_ist = chrono::Utc::now() + chrono::Duration::minutes(330);
+    let day = now_ist.date_naive();
+    let day_start = day
+        .and_hms_opt(0, 0, 0)
+        .and_then(|n| n.and_local_timezone(chrono::Utc).single())
+        .unwrap_or_else(chrono::Utc::now);
+    let start = day_start - chrono::Duration::minutes(330);
+    let end = start + chrono::Duration::days(1);
+    let items = db::find(
+        &state.db, "interactions",
+        DbQuery::new(as_doc(json!({ "status": "scored", "created_at": { "$gte": start.to_rfc3339_opts(chrono::SecondsFormat::Micros, false), "$lt": end.to_rfc3339_opts(chrono::SecondsFormat::Micros, false) } })))
+            .project(as_doc(json!({ "transcript": 0, "segments": 0 }))).limit(5000),
+    ).await?;
+    let n = items.len();
+    let avg_score = avg(&items
+        .iter()
+        .map(|i| doc_f64(i, "overall_score"))
+        .collect::<Vec<_>>());
+    let mut lowest = items.clone();
+    lowest.sort_by(|a, b| {
+        doc_f64(a, "overall_score")
+            .partial_cmp(&doc_f64(b, "overall_score"))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    lowest.truncate(5);
+    let flags = collect_digest_flags(&items);
+    let auto_fails = items.iter().filter(|i| doc_bool(i, "auto_failed")).count();
+    let open_disputes = db::count(
+        &state.db,
+        "interactions",
+        as_doc(json!({ "dispute.status": "open" })),
+    )
+    .await?;
+    let meta = DigestMeta {
+        day,
+        n,
+        avg_score,
+        auto_fails,
+        open_disputes,
+    };
+    let body = render_digest_html(base, &meta, &lowest, &flags);
+    let link = |id: &str| format!("{base}/interactions/{id}");
     let text = format!(
-        "Cadence CX daily QA digest {day}\nEvaluated: {n} · Avg: {avg}% · Auto-fails: {auto_fails} · Open disputes: {open_disputes}\n\nLowest scores:\n{}\n\nCompliance flags:\n{}",
-        lowest
-            .iter()
-            .map(|i| format!(
-                "- {}: {} {}",
-                doc_str(i, "agent_name"),
-                doc_f64(i, "overall_score"),
-                link(&doc_str(i, "id"))
-            ))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        flags
-            .iter()
-            .take(20)
-            .map(|f| format!(
-                "- [{}] {}: {}",
-                f.get("severity").and_then(|v| v.as_str()).unwrap_or(""),
-                f.get("agent").and_then(|v| v.as_str()).unwrap_or(""),
-                f.get("issue").and_then(|v| v.as_str()).unwrap_or("")
-            ))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        "Cadence CX daily QA digest {day}\nEvaluated: {n} · Avg: {avg_score}% · Auto-fails: {auto_fails} · Open disputes: {open_disputes}\n\nLowest scores:\n{}\n\nCompliance flags:\n{}",
+        lowest.iter().map(|i| format!("- {}: {} {}", doc_str(i, "agent_name"), doc_f64(i, "overall_score"), link(&doc_str(i, "id")))).collect::<Vec<_>>().join("\n"),
+        flags.iter().take(20).map(|f| format!("- [{}] {}: {}", doc_str(f, "severity"), doc_str(f, "agent"), doc_str(f, "issue"))).collect::<Vec<_>>().join("\n"),
     );
     Ok(as_doc(json!({
-        "stats": {
-            "date": day.format("%Y-%m-%d").to_string(),
-            "evaluated": n,
-            "avg_score": avg,
-            "auto_fails": auto_fails,
-            "flags": flags.len(),
-            "open_disputes": open_disputes,
-        },
-        "html": body,
-        "text": text,
-        "subject": format!("Cadence CX QA digest · {} · avg {avg}% · {} flags", day.format("%d %b"), flags.len()),
+        "stats": { "date": day.format("%Y-%m-%d").to_string(), "evaluated": n, "avg_score": avg_score, "auto_fails": auto_fails, "flags": flags.len(), "open_disputes": open_disputes },
+        "html": body, "text": text,
+        "subject": format!("Cadence CX QA digest · {} · avg {avg_score}% · {} flags", day.format("%d %b"), flags.len()),
     })))
 }
 
@@ -250,16 +230,21 @@ pub async fn send_digest(state: &AppState, base: &str, trigger: &str, run_id: &s
         let to = recipients(state).await;
         log.insert(
             "recipients",
-            to.iter().map(|e| Value::String(e.clone())).collect::<Vec<_>>(),
+            to.iter()
+                .map(|e| Value::String(e.clone()))
+                .collect::<Vec<_>>(),
         );
         if to.is_empty() {
             return Err("No team lead email addresses found".to_string());
         }
         let digest = build_digest(state, base).await.map_err(|e| e.detail)?;
         if let Some(stats) = digest.get("stats") {
-            log.insert("stats".to_string(), Value::try_from(stats.clone()).unwrap_or(Value::Null));
+            log.insert("stats".to_string(), stats.clone());
         }
-        let subject = digest.get("subject").and_then(|s| s.as_str()).unwrap_or("Cadence CX QA digest");
+        let subject = digest
+            .get("subject")
+            .and_then(|s| s.as_str())
+            .unwrap_or("Cadence CX QA digest");
         let html = digest.get("html").and_then(|s| s.as_str()).unwrap_or("");
         let text = digest.get("text").and_then(|s| s.as_str()).unwrap_or("");
         mailer::send_email(&integrations.smtp, &to, subject, html, text).await
@@ -268,7 +253,10 @@ pub async fn send_digest(state: &AppState, base: &str, trigger: &str, run_id: &s
     if let Err(err) = outcome {
         tracing::error!("digest failed: {err}");
         log.insert("status".to_string(), "failed");
-        log.insert("error".to_string(), err.chars().take(300).collect::<String>());
+        log.insert(
+            "error".to_string(),
+            err.chars().take(300).collect::<String>(),
+        );
     }
     let _ = db::insert(&state.db, "digest_logs", log.clone()).await;
     log
@@ -295,7 +283,12 @@ async fn cron_digest(
         .get("x-webhook-id")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
-        .or_else(|| payload.get("run_id").and_then(|v| v.as_str()).map(|s| s.to_string()));
+        .or_else(|| {
+            payload
+                .get("run_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
     let Some(run_id) = run_id.filter(|r| !r.is_empty()) else {
         return Err(AppError::bad("Missing run id"));
     };
@@ -319,7 +312,11 @@ async fn cron_digest(
     Ok(Json(json!({ "status": "accepted" })))
 }
 
-async fn digest_preview(State(st): State<AppState>, Staff(_m): Staff, headers: HeaderMap) -> ApiResult<Json<Document>> {
+async fn digest_preview(
+    State(st): State<AppState>,
+    Staff(_m): Staff,
+    headers: HeaderMap,
+) -> ApiResult<Json<Document>> {
     let mut out = build_digest(&st, &base_url(&headers)).await?;
     let integrations = st.integrations.read().await.clone();
     out.insert("recipients", json!(recipients(&st).await));
@@ -334,12 +331,17 @@ async fn digest_send(State(st): State<AppState>, Admin(_m): Admin) -> ApiResult<
     Ok(Json(log))
 }
 
-async fn digest_logs(State(st): State<AppState>, Staff(_m): Staff) -> ApiResult<Json<Vec<Document>>> {
+async fn digest_logs(
+    State(st): State<AppState>,
+    Staff(_m): Staff,
+) -> ApiResult<Json<Vec<Document>>> {
     Ok(Json(
         db::find(
             &st.db,
             "digest_logs",
-            DbQuery::new(Document::new()).sort(as_doc(json!( { "at": -1 }))).limit(20),
+            DbQuery::new(Document::new())
+                .sort(as_doc(json!( { "at": -1 })))
+                .limit(20),
         )
         .await?,
     ))

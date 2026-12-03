@@ -74,8 +74,17 @@ impl Integrations {
     }
 
     pub fn from_env() -> Self {
+        let app_env = var_or("APP_ENV", "production").to_lowercase();
+        let dev_login = if app_env == "production" {
+            if truthy("DEV_LOGIN") {
+                tracing::warn!("DEV_LOGIN=true ignored in production environment");
+            }
+            false
+        } else {
+            truthy("DEV_LOGIN")
+        };
         Self {
-            dev_login: truthy("DEV_LOGIN"),
+            dev_login,
             ldap: LdapCfg {
                 url: var("LDAP_URL"),
                 base_dn: var("LDAP_BASE_DN"),
@@ -101,6 +110,7 @@ pub struct Config {
     pub database_url: String,
     pub db_pool_max: u32,
     pub port: u16,
+    pub app_env: String,
     pub env: String,
     pub cors_origins: Vec<String>,
     pub ldap_jwt_secret: String,
@@ -120,8 +130,12 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Self {
+        let app_env = var_or("APP_ENV", "production").to_lowercase();
         let publishable = var("CLERK_PUBLISHABLE_KEY");
-        let cors = var_or("CORS_ORIGINS", "*");
+        let cors = var_or(
+            "CORS_ORIGINS",
+            "http://localhost:3001,http://localhost:3005",
+        );
         let static_dir = env::var("STATIC_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("../frontend/build"));
@@ -133,8 +147,9 @@ impl Config {
                 "DATABASE_URL",
                 "postgres://postgres:postgres@127.0.0.1:5432/cadence_cx",
             ),
-            db_pool_max: var_or("DB_POOL_MAX", "10").parse().unwrap_or(10),
+            db_pool_max: var_or("DB_POOL_MAX", "20").parse().unwrap_or(20),
             port: var_or("PORT", "8050").parse().unwrap_or(8050),
+            app_env,
             env: if publishable.starts_with("pk_live_") {
                 "live".into()
             } else {
@@ -169,6 +184,35 @@ impl Config {
         }
     }
 
+    pub fn is_production(&self) -> bool {
+        self.app_env == "production"
+    }
+
+    pub fn validate_security(&self) -> Result<(), String> {
+        if !self.is_production() {
+            return Ok(());
+        }
+        let secret = self.ldap_jwt_secret.trim();
+        let weak_markers = [
+            "super-secret",
+            "local-dev",
+            "changeme",
+            "default",
+            "secret123",
+        ];
+        if secret.len() < 32
+            || weak_markers
+                .iter()
+                .any(|m| secret.to_lowercase().contains(m))
+        {
+            return Err("LDAP_JWT_SECRET must be at least 32 characters and not a default/dev placeholder in production".into());
+        }
+        if self.cors_origins.iter().any(|o| o == "*") {
+            tracing::warn!("CORS_ORIGINS=* in production; configure explicit allowed origins for strict security");
+        }
+        Ok(())
+    }
+
     pub fn clerk_enabled(&self) -> bool {
         !self.clerk_publishable_key.is_empty() && !self.clerk_secret_key.is_empty()
     }
@@ -179,7 +223,10 @@ impl Config {
 }
 
 /// Rewrite the env file with `updates`, keeping the original ordering (mirrors the Python backend).
-pub fn update_env_file(path: &PathBuf, updates: &[(String, Option<String>)]) -> std::io::Result<()> {
+pub fn update_env_file(
+    path: &PathBuf,
+    updates: &[(String, Option<String>)],
+) -> std::io::Result<()> {
     let existing = std::fs::read_to_string(path).unwrap_or_default();
     let mut order: Vec<String> = Vec::new();
     let mut map: Vec<(String, String)> = Vec::new();
@@ -214,7 +261,27 @@ pub fn update_env_file(path: &PathBuf, updates: &[(String, Option<String>)]) -> 
     }
     let out: Vec<String> = order
         .iter()
-        .filter_map(|k| map.iter().find(|(key, _)| key == k).map(|(key, v)| format!("{key}={v}")))
+        .filter_map(|k| {
+            map.iter()
+                .find(|(key, _)| key == k)
+                .map(|(key, v)| format!("{key}={v}"))
+        })
         .collect();
     std::fs::write(path, format!("{}\n", out.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_rejects_weak_jwt_secret() {
+        let mut cfg = Config::from_env();
+        cfg.app_env = "production".into();
+        cfg.ldap_jwt_secret = "super-secret-ldap-jwt-key-for-local-dev-12345".into();
+        assert!(cfg.validate_security().is_err());
+
+        cfg.ldap_jwt_secret = "a9f8e7d6c5b4a39281706f5e4d3c2b1a0987654321".into();
+        assert!(cfg.validate_security().is_ok());
+    }
 }

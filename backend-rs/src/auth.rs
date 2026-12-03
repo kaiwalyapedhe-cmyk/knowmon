@@ -2,6 +2,7 @@ use crate::db;
 use crate::error::{ApiResult, AppError};
 use crate::state::AppState;
 use crate::util::*;
+use crate::util::{as_doc, json, Document, Value};
 use axum::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -10,7 +11,6 @@ use base64::Engine;
 use hmac::{Hmac, Mac};
 use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
 use sha2::{Digest, Sha256};
-use crate::util::{Document, Value, json, as_doc};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -104,13 +104,15 @@ fn token_alg(token: &str) -> Option<String> {
 
 // ---------- LDAP session tokens (HS256) ----------
 
-pub fn issue_session(secret: &str, user_id: &str) -> ApiResult<(String, String)> {
+pub fn issue_session(secret: &str, user_id: &str) -> ApiResult<(String, String, String)> {
     if secret.is_empty() {
         return Err(AppError::internal("LDAP_JWT_SECRET is not configured"));
     }
-    let exp = (chrono::Utc::now() + chrono::Duration::hours(12)).timestamp();
+    let jti = new_id();
+    let iat = chrono::Utc::now().timestamp();
+    let exp = (chrono::Utc::now() + chrono::Duration::hours(2)).timestamp();
     let header = json!({ "alg": "HS256", "typ": "JWT" });
-    let claims = json!({ "sub": user_id, "iss": LDAP_ISSUER, "exp": exp });
+    let claims = json!({ "sub": user_id, "iss": LDAP_ISSUER, "jti": &jti, "iat": iat, "exp": exp });
     let signing_input = format!(
         "{}.{}",
         b64url_encode(header.to_string().as_bytes()),
@@ -121,10 +123,10 @@ pub fn issue_session(secret: &str, user_id: &str) -> ApiResult<(String, String)>
     let expires_at = chrono::DateTime::<chrono::Utc>::from_timestamp(exp, 0)
         .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Micros, false))
         .unwrap_or_default();
-    Ok((token, expires_at))
+    Ok((token, expires_at, jti))
 }
 
-fn verify_ldap_token(secret: &str, token: &str) -> Option<String> {
+pub fn verify_ldap_token(secret: &str, token: &str) -> Option<(String, Option<String>)> {
     let mut parts = token.split('.');
     let (header, payload, signature) = (parts.next()?, parts.next()?, parts.next()?);
     let signing_input = format!("{header}.{payload}");
@@ -141,7 +143,12 @@ fn verify_ldap_token(secret: &str, token: &str) -> Option<String> {
     if exp < chrono::Utc::now().timestamp() {
         return None;
     }
-    claims.get("sub")?.as_str().map(|s| s.to_string())
+    let sub = claims.get("sub")?.as_str()?.to_string();
+    let jti = claims
+        .get("jti")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Some((sub, jti))
 }
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -166,7 +173,6 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
 struct ClerkProfile {
     email: String,
     name: String,
-    is_admin: bool,
 }
 
 async fn clerk_profile(state: &AppState, user_id: &str) -> ApiResult<ClerkProfile> {
@@ -210,24 +216,7 @@ async fn clerk_profile(state: &AppState, user_id: &str) -> ApiResult<ClerkProfil
     } else {
         combined
     };
-    let is_admin = emails.iter().any(|e| {
-        let addr = e
-            .get("email_address")
-            .and_then(|a| a.as_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let verified = e
-            .get("verification")
-            .and_then(|v| v.get("status"))
-            .and_then(|s| s.as_str())
-            == Some("verified");
-        state.cfg.admin_emails.contains(&addr) && verified
-    });
-    Ok(ClerkProfile {
-        email,
-        name,
-        is_admin,
-    })
+    Ok(ClerkProfile { email, name })
 }
 
 fn rsa_verify_sha256(n: &[u8], e: &[u8], message: &[u8], signature: &[u8]) -> bool {
@@ -241,13 +230,8 @@ fn rsa_verify_sha256(n: &[u8], e: &[u8], message: &[u8], signature: &[u8]) -> bo
         .is_ok()
 }
 
-async fn verify_clerk_token(state: &AppState, token: &str) -> ApiResult<serde_json::Value> {
-    if state.cfg.clerk_secret_key.is_empty() {
-        return Err(AppError::unavailable("Clerk is not configured"));
-    }
+async fn fetch_clerk_jwk(state: &AppState, kid: &str) -> ApiResult<(Vec<u8>, Vec<u8>)> {
     let invalid = || AppError::unauthorized("Invalid or expired session");
-    let header = json_part(token, 0).ok_or_else(invalid)?;
-    let kid = header.get("kid").and_then(|k| k.as_str()).unwrap_or("");
     let resp = state
         .http
         .get("https://api.clerk.com/v1/jwks")
@@ -258,7 +242,10 @@ async fn verify_clerk_token(state: &AppState, token: &str) -> ApiResult<serde_js
     if !resp.status().is_success() {
         return Err(AppError::upstream("Clerk keys unavailable"));
     }
-    let jwks: serde_json::Value = resp.json().await.map_err(|_| AppError::upstream("Clerk keys unavailable"))?;
+    let jwks: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|_| AppError::upstream("Clerk keys unavailable"))?;
     let keys = jwks
         .get("keys")
         .and_then(|k| k.as_array())
@@ -268,28 +255,45 @@ async fn verify_clerk_token(state: &AppState, token: &str) -> ApiResult<serde_js
         .iter()
         .find(|k| k.get("kid").and_then(|v| v.as_str()) == Some(kid))
         .ok_or_else(invalid)?;
-    let n = jwk
+    let modulus = jwk
         .get("n")
         .and_then(|v| v.as_str())
         .and_then(b64url_decode)
         .ok_or_else(invalid)?;
-    let e = jwk
+    let exponent = jwk
         .get("e")
         .and_then(|v| v.as_str())
         .and_then(b64url_decode)
         .ok_or_else(invalid)?;
+    Ok((modulus, exponent))
+}
+
+async fn verify_clerk_token(state: &AppState, token: &str) -> ApiResult<serde_json::Value> {
+    if state.cfg.clerk_secret_key.is_empty() {
+        return Err(AppError::unavailable("Clerk is not configured"));
+    }
+    let invalid = || AppError::unauthorized("Invalid or expired session");
+    let header = json_part(token, 0).ok_or_else(invalid)?;
+    let kid = header.get("kid").and_then(|k| k.as_str()).unwrap_or("");
+    let (modulus, exponent) = fetch_clerk_jwk(state, kid).await?;
     let mut parts = token.split('.');
-    let (h, p, s) = (
+    let (hdr_b64, payload_b64, sig_b64) = (
         parts.next().ok_or_else(invalid)?,
         parts.next().ok_or_else(invalid)?,
         parts.next().ok_or_else(invalid)?,
     );
-    let signature = b64url_decode(s).ok_or_else(invalid)?;
-    if !rsa_verify_sha256(&n, &e, format!("{h}.{p}").as_bytes(), &signature) {
+    let signature = b64url_decode(sig_b64).ok_or_else(invalid)?;
+    if !rsa_verify_sha256(
+        &modulus,
+        &exponent,
+        format!("{hdr_b64}.{payload_b64}").as_bytes(),
+        &signature,
+    ) {
         return Err(invalid());
     }
     let claims: serde_json::Value =
-        serde_json::from_slice(&b64url_decode(p).ok_or_else(invalid)?).map_err(|_| invalid())?;
+        serde_json::from_slice(&b64url_decode(payload_b64).ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
     if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64()) {
         if exp + 5 < chrono::Utc::now().timestamp() {
             return Err(invalid());
@@ -318,7 +322,20 @@ async fn finish_member(state: &AppState, mut member: Document) -> ApiResult<Docu
     Ok(member)
 }
 
-async fn ldap_member(state: &AppState, uid: &str) -> ApiResult<Document> {
+async fn ldap_member(state: &AppState, uid: &str, jti: Option<&str>) -> ApiResult<Document> {
+    if let Some(session_id) = jti {
+        let sess = db::find_one(
+            &state.db,
+            "auth_sessions",
+            as_doc(json!({ "id": session_id })),
+        )
+        .await?;
+        if let Some(s) = sess {
+            if doc_bool(&s, "revoked") {
+                return Err(AppError::unauthorized("Session has been revoked"));
+            }
+        }
+    }
     let member = db::find_one(&state.db, "users", as_doc(json!( { "user_id": uid }))).await?;
     match member {
         Some(m) if !doc_bool(&m, "disabled") => finish_member(state, m).await,
@@ -334,7 +351,7 @@ async fn clerk_member(state: &AppState, uid: &str) -> ApiResult<Document> {
     };
     if needs_profile {
         let prof = clerk_profile(state, uid).await?;
-        let role = if prof.is_admin { "admin" } else { DEFAULT_ROLE };
+        let role = DEFAULT_ROLE;
         db::update(
             &state.db,
             "users",
@@ -363,7 +380,7 @@ pub async fn current_member(state: &AppState, headers: &HeaderMap) -> ApiResult<
     if let Some(tok) = token.as_deref() {
         if !state.cfg.ldap_jwt_secret.is_empty() && token_alg(tok).as_deref() == Some("HS256") {
             return match verify_ldap_token(&state.cfg.ldap_jwt_secret, tok) {
-                Some(uid) => ldap_member(state, &uid).await,
+                Some((uid, jti)) => ldap_member(state, &uid, jti.as_deref()).await,
                 None => Err(AppError::unauthorized("Invalid or expired session")),
             };
         }
@@ -417,7 +434,10 @@ pub struct Admin(pub Document);
 #[async_trait]
 impl FromRequestParts<AppState> for Member {
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         Ok(Member(current_member(state, &parts.headers).await?))
     }
 }
@@ -425,7 +445,10 @@ impl FromRequestParts<AppState> for Member {
 #[async_trait]
 impl FromRequestParts<AppState> for Staff {
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         let m = current_member(state, &parts.headers).await?;
         ensure_role(&m, &STAFF)?;
         Ok(Staff(m))
@@ -435,7 +458,10 @@ impl FromRequestParts<AppState> for Staff {
 #[async_trait]
 impl FromRequestParts<AppState> for Qa {
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         let m = current_member(state, &parts.headers).await?;
         ensure_role(&m, &QA)?;
         Ok(Qa(m))
@@ -445,15 +471,45 @@ impl FromRequestParts<AppState> for Qa {
 #[async_trait]
 impl FromRequestParts<AppState> for Admin {
     type Rejection = AppError;
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         let m = current_member(state, &parts.headers).await?;
-        ensure_role(&m, &["admin"])?;
+        ensure_role(&m, &ADMIN_ROLES)?;
         Ok(Admin(m))
     }
+}
+
+pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    bearer(headers)
 }
 
 pub fn sha256_hex(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_hash_and_verify() {
+        let hash = hash_password("Enterprise#2026!");
+        assert!(hash.starts_with("pbkdf2_sha256$"));
+        assert!(verify_password("Enterprise#2026!", &hash));
+        assert!(!verify_password("wrong-password", &hash));
+    }
+
+    #[test]
+    fn session_jwt_roundtrip_and_tamper_rejection() {
+        let secret = "0123456789abcdef0123456789abcdef";
+        let (tok, _exp, jti) = issue_session(secret, "u_test_1").expect("issue_session");
+        let parsed = verify_ldap_token(secret, &tok).expect("verify_ldap_token");
+        assert_eq!(parsed.0, "u_test_1");
+        assert_eq!(parsed.1.as_deref(), Some(jti.as_str()));
+        assert!(verify_ldap_token("wrong-secret-0123456789abcdef012345", &tok).is_none());
+    }
 }

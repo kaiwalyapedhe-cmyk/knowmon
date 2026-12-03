@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Download,
   Eye,
   FileSpreadsheet,
-  Filter,
   RefreshCw,
-  Search,
   Upload,
-  X,
   ChevronLeft,
   ChevronRight,
   AlertCircle
@@ -18,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useApi, errMsg } from "@/lib/api";
-import { NativeSelect, Empty, scoreColor } from "@/components/common";
+import { NativeSelect, scoreColor } from "@/components/common";
 
 const SEARCH_FIELDS = [
   { value: "id", label: "Audit ID / ID" },
@@ -138,7 +134,7 @@ export default function TransmonAuditReport() {
       link.click();
       link.remove();
       toast.success("Excel/CSV export downloaded successfully");
-    } catch (e) {
+    } catch (_e) {
       toast.error("Failed to export Excel report");
     }
   };

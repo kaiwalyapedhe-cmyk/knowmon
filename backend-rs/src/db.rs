@@ -15,7 +15,7 @@ use sqlx::Row;
 
 pub type Db = PgPool;
 
-pub const TABLES: [&str; 20] = [
+pub const TABLES: [&str; 24] = [
     "users",
     "interactions",
     "qa_forms",
@@ -36,6 +36,10 @@ pub const TABLES: [&str; 20] = [
     "digest_logs",
     "cron_runs",
     "ldap_failures",
+    "transmon_audits",
+    "transmon_sampling",
+    "auth_sessions",
+    "audit_logs",
 ];
 
 fn table(name: &str) -> String {
@@ -69,6 +73,7 @@ pub struct Query {
     pub filter: Document,
     pub sort: Option<Document>,
     pub limit: Option<i64>,
+    pub offset: Option<i64>,
     pub projection: Option<Document>,
 }
 
@@ -85,6 +90,10 @@ impl Query {
     }
     pub fn limit(mut self, limit: i64) -> Self {
         self.limit = Some(limit);
+        self
+    }
+    pub fn offset(mut self, offset: i64) -> Self {
+        self.offset = Some(offset);
         self
     }
     pub fn project(mut self, projection: Document) -> Self {
@@ -120,66 +129,54 @@ fn array_membership(field_expr: &str, param: usize, negate: bool) -> String {
     }
 }
 
+fn cmp_op_sql(op: &str, at: &str, arg: &Value, params: &mut Vec<Value>) -> Option<String> {
+    let sym = match op {
+        "$ne" => {
+            return Some(format!(
+                "({at} IS NULL OR {at} <> ${})",
+                push(params, arg.clone())
+            ))
+        }
+        "$gte" => ">=",
+        "$gt" => ">",
+        "$lte" => "<=",
+        "$lt" => "<",
+        _ => return None,
+    };
+    let n = push(params, arg.clone());
+    Some(format!("({at} {sym} ${n})"))
+}
+
 fn operator_sql(path: &str, ops: &Map<String, Value>, params: &mut Vec<Value>) -> String {
-    let at = json_at(path);
-    let text = text_at(path);
+    let (at, text) = (json_at(path), text_at(path));
     let mut preds: Vec<String> = Vec::new();
     let mut case_insensitive = false;
     let mut regex: Option<String> = None;
 
     for (op, arg) in ops {
-        match op.as_str() {
-            "$in" => {
-                let n = push(params, arg.clone());
-                preds.push(array_membership(&at, n, false));
-            }
-            "$nin" => {
-                let n = push(params, arg.clone());
-                preds.push(array_membership(&at, n, true));
-            }
-            "$ne" => {
-                let n = push(params, arg.clone());
-                preds.push(format!("({at} IS NULL OR {at} <> ${n})"));
-            }
-            "$exists" => {
-                let desired = arg.as_bool().unwrap_or(true);
-                let exists = if path.contains('.') {
-                    format!("({at} IS NOT NULL)")
-                } else {
-                    format!("(data ? '{}')", field_key(path))
-                };
-                preds.push(if desired { exists } else { format!("(NOT {exists})") });
-            }
-            "$gte" => {
-                let n = push(params, arg.clone());
-                preds.push(format!("({at} >= ${n})"));
-            }
-            "$gt" => {
-                let n = push(params, arg.clone());
-                preds.push(format!("({at} > ${n})"));
-            }
-            "$lte" => {
-                let n = push(params, arg.clone());
-                preds.push(format!("({at} <= ${n})"));
-            }
-            "$lt" => {
-                let n = push(params, arg.clone());
-                preds.push(format!("({at} < ${n})"));
-            }
-            "$regex" => {
-                if let Some(pattern) = arg.as_str() {
-                    regex = Some(pattern.to_string());
+        if let Some(cmp) = cmp_op_sql(op, &at, arg, params) {
+            preds.push(cmp);
+        } else {
+            match op.as_str() {
+                "$in" => preds.push(array_membership(&at, push(params, arg.clone()), false)),
+                "$nin" => preds.push(array_membership(&at, push(params, arg.clone()), true)),
+                "$exists" => {
+                    let desired = arg.as_bool().unwrap_or(true);
+                    let ex = if path.contains('.') {
+                        format!("({at} IS NOT NULL)")
+                    } else {
+                        format!("(data ? '{}')", field_key(path))
+                    };
+                    preds.push(if desired { ex } else { format!("(NOT {ex})") });
                 }
-            }
-            "$options" => {
-                case_insensitive = arg.as_str().map(|s| s.contains('i')).unwrap_or(false);
-            }
-            other => {
-                tracing::warn!("unsupported query operator {other} on {path}");
+                "$regex" => regex = arg.as_str().map(str::to_string),
+                "$options" => {
+                    case_insensitive = arg.as_str().map(|s| s.contains('i')).unwrap_or(false)
+                }
+                other => tracing::warn!("unsupported query operator {other} on {path}"),
             }
         }
     }
-
     if let Some(pattern) = regex {
         let n = push(params, Value::String(pattern));
         preds.push(format!(
@@ -187,9 +184,8 @@ fn operator_sql(path: &str, ops: &Map<String, Value>, params: &mut Vec<Value>) -
             if case_insensitive { "~*" } else { "~" }
         ));
     }
-
     if preds.is_empty() {
-        "TRUE".to_string()
+        "TRUE".into()
     } else {
         preds.join(" AND ")
     }
@@ -254,13 +250,19 @@ pub async fn find_one(
     let filter = filter.into();
     let mut params: Vec<Value> = Vec::new();
     let where_sql = filter_sql(&filter, &mut params);
-    let sql = format!("SELECT data FROM {} WHERE {where_sql} ORDER BY seq LIMIT 1", table(name));
+    let sql = format!(
+        "SELECT data FROM {} WHERE {where_sql} ORDER BY seq LIMIT 1",
+        table(name)
+    );
     let mut query = sqlx::query(&sql);
     for p in params {
         query = query.bind(p);
     }
     let row = query.fetch_optional(db).await?;
-    Ok(row.map(|r| row_to_doc(&r)).transpose()?.map(crate::util::clean))
+    Ok(row
+        .map(|r| row_to_doc(&r))
+        .transpose()?
+        .map(crate::util::clean))
 }
 
 pub async fn get_or_404(db: &Db, name: &str, filter: impl Into<Document>) -> ApiResult<Document> {
@@ -277,7 +279,11 @@ pub async fn find(db: &Db, name: &str, q: Query) -> ApiResult<Vec<Document>> {
     if let Some(sort) = &q.sort {
         let mut clauses: Vec<String> = Vec::new();
         for (field, dir) in sort {
-            let dir_sql = if dir.as_i64().unwrap_or(1) < 0 { "DESC" } else { "ASC" };
+            let dir_sql = if dir.as_i64().unwrap_or(1) < 0 {
+                "DESC"
+            } else {
+                "ASC"
+            };
             clauses.push(format!("{} {dir_sql}", json_at(field)));
         }
         if !clauses.is_empty() {
@@ -289,7 +295,10 @@ pub async fn find(db: &Db, name: &str, q: Query) -> ApiResult<Vec<Document>> {
         sql.push_str(" ORDER BY seq");
     }
     if let Some(limit) = q.limit {
-        sql.push_str(&format!(" LIMIT {limit}"));
+        sql.push_str(&format!(" LIMIT {}", limit.max(0)));
+    }
+    if let Some(offset) = q.offset {
+        sql.push_str(&format!(" OFFSET {}", offset.max(0)));
     }
 
     let mut query = sqlx::query(&sql);
@@ -303,6 +312,11 @@ pub async fn find(db: &Db, name: &str, q: Query) -> ApiResult<Vec<Document>> {
         if let Some(projection) = &q.projection {
             if !projection.contains_key("_id") {
                 doc.remove("_id");
+            }
+            for (k, v) in projection {
+                if v.as_i64() == Some(0) {
+                    doc.remove(k);
+                }
             }
             let keep: Vec<String> = projection
                 .iter()
@@ -318,14 +332,20 @@ pub async fn find(db: &Db, name: &str, q: Query) -> ApiResult<Vec<Document>> {
     Ok(out)
 }
 
-pub async fn find_all(db: &Db, name: &str, filter: impl Into<Document>) -> ApiResult<Vec<Document>> {
+pub async fn find_all(
+    db: &Db,
+    name: &str,
+    filter: impl Into<Document>,
+) -> ApiResult<Vec<Document>> {
     find(db, name, Query::new(filter)).await
 }
 
 // ---------------------------------------------------------------- writes
 
 fn doc_id(doc: &Document) -> Option<String> {
-    doc.get("id").and_then(|v| v.as_str()).map(|s| s.to_string())
+    doc.get("id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
 }
 
 pub async fn insert(db: &Db, name: &str, d: impl Into<Document>) -> ApiResult<()> {
@@ -346,6 +366,57 @@ pub async fn insert_many(db: &Db, name: &str, docs: Vec<Document>) -> ApiResult<
     Ok(())
 }
 
+fn apply_set_op(mut expr: String, value: &Value, params: &mut Vec<Value>) -> String {
+    if let Some(fields) = value.as_object() {
+        let mut flat: Map<String, Value> = Map::new();
+        for (key, val) in fields {
+            if key.contains('.') {
+                let n = push(params, val.clone());
+                expr = format!("jsonb_set({expr}, {}, ${n}, true)", path_lit(key));
+            } else {
+                flat.insert(key.clone(), val.clone());
+            }
+        }
+        if !flat.is_empty() {
+            let n = push(params, Value::Object(flat));
+            expr = format!("({expr} || ${n})");
+        }
+    }
+    expr
+}
+
+fn apply_array_or_inc_op(
+    mut expr: String,
+    op: &str,
+    value: &Value,
+    params: &mut Vec<Value>,
+) -> String {
+    for (key, val) in value.as_object().cloned().unwrap_or_default() {
+        let path = path_lit(&key);
+        expr = match op {
+            "$push" => {
+                let n = push(params, val);
+                format!(
+                    "jsonb_set({expr}, {path}, coalesce({expr} #> {path}, '[]'::jsonb) || ${n})"
+                )
+            }
+            "$pull" => {
+                let n = push(params, val);
+                format!("jsonb_set({expr}, {path}, coalesce((SELECT jsonb_agg(e) FROM jsonb_array_elements(coalesce({expr} #> {path}, '[]'::jsonb)) AS e WHERE NOT (e @> ${n})), '[]'::jsonb))")
+            }
+            "$inc" => {
+                let delta = match &val {
+                    Value::Number(n) => n.to_string(),
+                    _ => "0".into(),
+                };
+                format!("jsonb_set({expr}, {path}, to_jsonb(coalesce(({expr} #>> {path})::numeric, 0) + ({delta})))")
+            }
+            _ => expr,
+        };
+    }
+    expr
+}
+
 /// SQL expression that applies an operator-style update document to `data`.
 fn update_expr(update: &Document, params: &mut Vec<Value>) -> String {
     let mut expr = "data".to_string();
@@ -353,80 +424,33 @@ fn update_expr(update: &Document, params: &mut Vec<Value>) -> String {
 
     for (op, value) in update {
         match op.as_str() {
-            "$set" => {
-                if let Some(fields) = value.as_object() {
-                    let mut flat: Map<String, Value> = Map::new();
-                    for (key, val) in fields {
-                        if key.contains('.') {
-                            // dotted keys address nested paths
-                            let n = push(params, val.clone());
-                            expr = format!(
-                                "jsonb_set({expr}, {}, ${n}, true)",
-                                path_lit(key)
-                            );
-                        } else {
-                            flat.insert(key.clone(), val.clone());
-                        }
-                    }
-                    if !flat.is_empty() {
-                        let n = push(params, Value::Object(flat));
-                        expr = format!("({expr} || ${n})");
-                    }
-                }
-            }
+            "$set" => expr = apply_set_op(expr, value, params),
             "$unset" => {
-                let keys: Vec<String> = value
+                for key in value
                     .as_object()
-                    .map(|o| o.keys().cloned().collect())
-                    .unwrap_or_default();
-                for key in keys {
-                    if key.contains('.') {
-                        expr = format!("jsonb_set({expr}, {}, 'null'::jsonb, false)", path_lit(&key));
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default()
+                {
+                    expr = if key.contains('.') {
+                        format!(
+                            "jsonb_set({expr}, {}, 'null'::jsonb, false)",
+                            path_lit(&key)
+                        )
                     } else {
-                        expr = format!("({expr} - '{}')", field_key(&key));
-                    }
-                }
-            }
-            "$push" => {
-                for (key, val) in value.as_object().cloned().unwrap_or_default() {
-                    let n = push(params, val);
-                    let path = path_lit(&key);
-                    expr = format!(
-                        "jsonb_set({expr}, {path}, coalesce({expr} #> {path}, '[]'::jsonb) || ${n})"
-                    );
-                }
-            }
-            "$pull" => {
-                for (key, val) in value.as_object().cloned().unwrap_or_default() {
-                    let n = push(params, val);
-                    let path = path_lit(&key);
-                    expr = format!(
-                        "jsonb_set({expr}, {path}, coalesce((SELECT jsonb_agg(e) FROM jsonb_array_elements(coalesce({expr} #> {path}, '[]'::jsonb)) AS e WHERE NOT (e @> ${n})), '[]'::jsonb))"
-                    );
-                }
-            }
-            "$inc" => {
-                for (key, val) in value.as_object().cloned().unwrap_or_default() {
-                    let delta = match &val {
-                        Value::Number(n) => n.to_string(),
-                        _ => "0".to_string(),
+                        format!("({expr} - '{}')", field_key(&key))
                     };
-                    let path = path_lit(&key);
-                    expr = format!(
-                        "jsonb_set({expr}, {path}, to_jsonb(coalesce(({expr} #>> {path})::numeric, 0) + ({delta})))"
-                    );
                 }
             }
+            "$push" | "$pull" | "$inc" => expr = apply_array_or_inc_op(expr, op, value, params),
             "$setOnInsert" | "$options" => {}
             other if other.starts_with('$') => {
-                tracing::warn!("unsupported update operator {other}");
+                tracing::warn!("unsupported update operator {other}")
             }
             _ => {
                 plain.insert(op.clone(), value.clone());
             }
         }
     }
-
     if !plain.is_empty() {
         let n = push(params, Value::Object(plain));
         expr = format!("({expr} || ${n})");
@@ -550,7 +574,10 @@ pub async fn count(db: &Db, name: &str, filter: impl Into<Document>) -> ApiResul
     let filter = filter.into();
     let mut params: Vec<Value> = Vec::new();
     let where_sql = filter_sql(&filter, &mut params);
-    let sql = format!("SELECT count(*) AS n FROM {} WHERE {where_sql}", table(name));
+    let sql = format!(
+        "SELECT count(*) AS n FROM {} WHERE {where_sql}",
+        table(name)
+    );
     let mut query = sqlx::query(&sql);
     for p in params {
         query = query.bind(p);

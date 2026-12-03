@@ -3,85 +3,108 @@ services:
     image: postgres:16-alpine
     container_name: knowmon-postgres
     restart: unless-stopped
-    ports:
-      - "${POSTGRES_PORT:-5433}:5432"
+    expose:
+      - "5432"
     environment:
-      - POSTGRES_DB=${DB_NAME:-knowmon}
-      - POSTGRES_USER=${POSTGRES_USER:-knowmon}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-knowmon}
+      POSTGRES_DB: ${POSTGRES_DB:-knowmon}
+      POSTGRES_USER: ${POSTGRES_USER:-knowmon}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
-      - knowmon-network
+      - knowmon-internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-knowmon} -d ${DB_NAME:-knowmon}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-knowmon} -d ${POSTGRES_DB:-knowmon}"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: "2.0"
 
-  mongodb:
-    image: mongo:6.0
-    container_name: knowmon-mongodb
+  minio:
+    image: bitnamilegacy/minio:latest
+    container_name: knowmon-minio
     restart: unless-stopped
-    ports:
-      - "${MONGO_PORT:-27017}:27017"
+    expose:
+      - "9000"
+      - "9001"
     environment:
-      - MONGO_INITDB_DATABASE=${DB_NAME:-knowmon}
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-knowmon_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set}
     volumes:
-      - mongo_data:/data/db
+      - minio_data:/bitnami/minio/data
     networks:
-      - knowmon-network
+      - knowmon-internal
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 10s
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 15s
       timeout: 5s
-      retries: 5
+      retries: 3
       start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "1.0"
 
   backend:
     build:
-      context: ./backend
+      context: ./backend-rs
       dockerfile: Dockerfile
     container_name: knowmon-backend
     restart: unless-stopped
-    ports:
-      - "${BACKEND_PORT:-8050}:8050"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64M
+    expose:
+      - "8050"
     environment:
-      - POSTGRES_URL=postgresql://${POSTGRES_USER:-knowmon}:${POSTGRES_PASSWORD:-knowmon}@postgres:5432/${DB_NAME:-knowmon}
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-knowmon}:${POSTGRES_PASSWORD:-knowmon}@postgres:5432/${DB_NAME:-knowmon}
-      - MONGO_URL=mongodb://mongodb:27017
-      - DB_NAME=${DB_NAME:-knowmon}
-      - EMERGENT_LLM_KEY=${EMERGENT_LLM_KEY:-sk-local-dev-key}
-      - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@jswshakti.in}
-      - LDAP_JWT_SECRET=${LDAP_JWT_SECRET:-super-secret-ldap-jwt-key-for-local-dev-12345}
-      - CORS_ORIGINS=${CORS_ORIGINS:-*}
-      - PORT=8050
-      # Active Directory / LDAP Settings (can also be saved via UI)
-      - LDAP_URL=${LDAP_URL:-}
-      - LDAP_BASE_DN=${LDAP_BASE_DN:-}
-      - LDAP_BIND_DN=${LDAP_BIND_DN:-}
-      - LDAP_BIND_PASSWORD=${LDAP_BIND_PASSWORD:-}
-      - LDAP_USER_FILTER=${LDAP_USER_FILTER:-}
-      - LDAP_TEAM_LEAD_GROUP_DN=${LDAP_TEAM_LEAD_GROUP_DN:-}
-      # Email / SMTP Settings (can also be saved via UI)
-      - SMTP_HOST=${SMTP_HOST:-}
-      - SMTP_PORT=${SMTP_PORT:-587}
-      - SMTP_SECURITY=${SMTP_SECURITY:-starttls}
-      - SMTP_USERNAME=${SMTP_USERNAME:-}
-      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
-      - SMTP_FROM=${SMTP_FROM:-}
+      APP_ENV: ${APP_ENV:-production}
+      PORT: 8050
+      DATABASE_URL: postgresql://${POSTGRES_USER:-knowmon}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-knowmon}
+      DB_POOL_MAX: ${DB_POOL_MAX:-20}
+      LDAP_JWT_SECRET: ${LDAP_JWT_SECRET:?LDAP_JWT_SECRET must be set}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3005}
+      DEV_LOGIN: "false"
+      SEED_DEMO_DATA: "false"
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-knowmon-media}
+      LDAP_URL: ${LDAP_URL:-}
+      LDAP_BASE_DN: ${LDAP_BASE_DN:-}
+      LDAP_BIND_DN: ${LDAP_BIND_DN:-}
+      LDAP_BIND_PASSWORD: ${LDAP_BIND_PASSWORD:-}
+      LDAP_USER_FILTER: ${LDAP_USER_FILTER:-}
+      LDAP_TEAM_LEAD_GROUP_DN: ${LDAP_TEAM_LEAD_GROUP_DN:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      EMERGENT_LLM_KEY: ${EMERGENT_LLM_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      WEBHOOK_CRON_SECRET: ${WEBHOOK_CRON_SECRET:-}
     depends_on:
-      mongodb:
+      postgres:
         condition: service_healthy
     networks:
-      - knowmon-network
+      - knowmon-internal
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8050/api/auth/ldap/config"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8050/api/health/ready"]
       interval: 15s
       timeout: 5s
       retries: 3
       start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: "2.0"
 
   frontend:
     build:
@@ -92,26 +115,31 @@ services:
     container_name: knowmon-frontend
     restart: unless-stopped
     ports:
-      - "${FRONTEND_PORT:-3001}:80"
+      - "${FRONTEND_PORT:-3005}:80"
     depends_on:
       backend:
         condition: service_healthy
     networks:
-      - knowmon-network
+      - knowmon-internal
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1/"]
       interval: 15s
       timeout: 5s
       retries: 3
       start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
 
 volumes:
   pgdata:
     name: knowmon_pgdata
-  mongo_data:
-    name: knowmon_mongo_data
+  minio_data:
+    name: knowmon_minio_data
 
 networks:
-  knowmon-network:
-    name: knowmon-network
+  knowmon-internal:
+    name: knowmon-internal
     driver: bridge

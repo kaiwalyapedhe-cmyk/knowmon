@@ -8,6 +8,7 @@ use crate::models::*;
 use crate::state::AppState;
 use crate::storage;
 use crate::util::*;
+use crate::util::{as_doc, Document};
 use axum::body::Body;
 use axum::extract::{Multipart, Path, Query as QueryParams, State};
 use axum::http::{header, StatusCode};
@@ -19,21 +20,29 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Cursor;
-use crate::util::{Document, as_doc};
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route("/interactions", get(list_interactions).post(create_interaction))
+        .route(
+            "/interactions",
+            get(list_interactions).post(create_interaction),
+        )
         .route("/interactions/bulk-audio", post(bulk_audio))
         .route("/interactions/bulk-sheet", post(bulk_sheet))
-        .route("/interactions/:iid", get(get_interaction).delete(delete_interaction))
+        .route(
+            "/interactions/:iid",
+            get(get_interaction).delete(delete_interaction),
+        )
         .route("/interactions/:iid/audio", get(interaction_audio))
         .route("/interactions/:iid/dispute", post(raise_dispute))
         .route("/interactions/:iid/dispute/resolve", post(resolve_dispute))
         .route("/interactions/:iid/rescore", post(rescore))
         .route("/interactions/:iid/self-review", put(save_self_review))
         .route("/disputes", get(list_disputes))
-        .route("/calibrations", get(list_calibrations).post(create_calibration))
+        .route(
+            "/calibrations",
+            get(list_calibrations).post(create_calibration),
+        )
         .route("/calibrations/:cid", get(get_calibration))
         .route("/calibrations/:cid/score", post(score_calibration))
         .route("/calibrations/:cid/close", post(close_calibration))
@@ -52,17 +61,20 @@ const AUDIO_TYPES: [(&str, &str); 7] = [
 fn audio_type(filename: &str) -> Option<&'static str> {
     let lower = filename.to_lowercase();
     let ext = lower.rfind('.').map(|i| &lower[i..])?;
-    AUDIO_TYPES
-        .iter()
-        .find(|(e, _)| *e == ext)
-        .map(|(_, t)| *t)
+    AUDIO_TYPES.iter().find(|(e, _)| *e == ext).map(|(_, t)| *t)
 }
 
 fn no_transcript_error() -> AppError {
     AppError::bad("Upload audio or paste a transcript")
 }
 
-async fn resolve_agent(db: &crate::db::Db, env: &str, m: &Document, agent_id: &str, agent_name: &str) -> ApiResult<(String, String)> {
+async fn resolve_agent(
+    db: &crate::db::Db,
+    env: &str,
+    m: &Document,
+    agent_id: &str,
+    agent_name: &str,
+) -> ApiResult<(String, String)> {
     if !is_staff(m) {
         return Ok((doc_str(m, "user_id"), doc_str(m, "name")));
     }
@@ -115,16 +127,28 @@ async fn create_interaction_record(
         let ctype = audio_type(filename)
             .ok_or_else(|| AppError::bad(format!("Unsupported audio format: {filename}")))?;
         if data.len() > 25 * 1024 * 1024 {
-            return Err(AppError::bad(format!("Audio must be under 25 MB: {filename}")));
+            return Err(AppError::bad(format!(
+                "Audio must be under 25 MB: {filename}"
+            )));
         }
         content_type = ctype.to_string();
         let ext = filename
             .rfind('.')
             .map(|i| filename[i..].to_lowercase())
             .unwrap_or_default();
-        match storage::put_object(state, &format!("recordings/{iid}{ext}"), data.to_vec(), ctype).await {
+        match storage::put_object(
+            state,
+            &format!("recordings/{iid}{ext}"),
+            data.to_vec(),
+            ctype,
+        )
+        .await
+        {
             Ok(meta) => audio_path = doc_str(&meta, "path"),
-            Err(err) => tracing::error!("recording upload failed; continuing without playback: {:?}", err.detail),
+            Err(err) => tracing::error!(
+                "recording upload failed; continuing without playback: {:?}",
+                err.detail
+            ),
         }
         let path = std::env::temp_dir().join(format!("{iid}{ext}"));
         tokio::fs::write(&path, data).await?;
@@ -194,17 +218,12 @@ async fn process_interaction(state: AppState, iid: String, path: Option<String>,
     let result = run_scoring(&state, &doc, &transcript).await;
     match result {
         Ok(scored) => {
-            let _ = db::set_fields(
-                &state.db,
-                "interactions",
-                as_doc(json!( { "id": &iid })),
-                {
-                    let mut set = scored;
-                    set.insert("status".to_string(), "scored");
-                    set.insert("scored_at".to_string(), now());
-                    set
-                },
-            )
+            let _ = db::set_fields(&state.db, "interactions", as_doc(json!( { "id": &iid })), {
+                let mut set = scored;
+                set.insert("status".to_string(), "scored");
+                set.insert("scored_at".to_string(), now());
+                set
+            })
             .await;
         }
         Err(err) => {
@@ -256,12 +275,20 @@ async fn create_interaction(
     let mut transcript = String::new();
     let mut filename = String::new();
     let mut data: Vec<u8> = Vec::new();
-    while let Some(field) = multipart.next_field().await.map_err(|e| AppError::bad(e.to_string()))? {
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::bad(e.to_string()))?
+    {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
             "file" => {
                 filename = field.file_name().unwrap_or("").to_string();
-                data = field.bytes().await.map_err(|e| AppError::bad(e.to_string()))?.to_vec();
+                data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::bad(e.to_string()))?
+                    .to_vec();
             }
             "channel" => channel = field.text().await.unwrap_or_default(),
             "form_id" => form_id = field.text().await.unwrap_or_default(),
@@ -276,7 +303,8 @@ async fn create_interaction(
         return Err(AppError::bad("Choose a QA form"));
     }
     let form = db::get_or_404(&st.db, "qa_forms", as_doc(json!( { "id": &form_id }))).await?;
-    let (agent_id, agent_name) = resolve_agent(&st.db, st.env_name(), &m, &agent_id, &agent_name).await?;
+    let (agent_id, agent_name) =
+        resolve_agent(&st.db, st.env_name(), &m, &agent_id, &agent_name).await?;
     let doc = create_interaction_record(
         &st,
         &m,
@@ -294,18 +322,30 @@ async fn create_interaction(
     Ok(Json(doc))
 }
 
-async fn bulk_audio(State(st): State<AppState>, Staff(m): Staff, mut multipart: Multipart) -> ApiResult<Json<Value>> {
+async fn bulk_audio(
+    State(st): State<AppState>,
+    Staff(m): Staff,
+    mut multipart: Multipart,
+) -> ApiResult<Json<Value>> {
     let mut channel = String::from("voice");
     let mut form_id = String::new();
     let mut agent_id = String::new();
     let mut agent_name = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    while let Some(field) = multipart.next_field().await.map_err(|e| AppError::bad(e.to_string()))? {
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::bad(e.to_string()))?
+    {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
             "files" => {
                 let fname = field.file_name().unwrap_or("").to_string();
-                let bytes = field.bytes().await.map_err(|e| AppError::bad(e.to_string()))?.to_vec();
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::bad(e.to_string()))?
+                    .to_vec();
                 files.push((fname, bytes));
             }
             "channel" => channel = field.text().await.unwrap_or_default(),
@@ -322,13 +362,24 @@ async fn bulk_audio(State(st): State<AppState>, Staff(m): Staff, mut multipart: 
         return Err(AppError::bad("Choose a QA form"));
     }
     let form = db::get_or_404(&st.db, "qa_forms", as_doc(json!( { "id": &form_id }))).await?;
-    let (agent_id, agent_name) = resolve_agent(&st.db, st.env_name(), &m, &agent_id, &agent_name).await?;
+    let (agent_id, agent_name) =
+        resolve_agent(&st.db, st.env_name(), &m, &agent_id, &agent_name).await?;
     let batch_id = new_id();
     let mut created = 0;
     let mut errors: Vec<Document> = Vec::new();
     for (fname, data) in files {
         match create_interaction_record(
-            &st, &m, &channel, &form, &agent_id, &agent_name, "", "", &fname, &data, &batch_id,
+            &st,
+            &m,
+            &channel,
+            &form,
+            &agent_id,
+            &agent_name,
+            "",
+            "",
+            &fname,
+            &data,
+            &batch_id,
         )
         .await
         {
@@ -336,81 +387,102 @@ async fn bulk_audio(State(st): State<AppState>, Staff(m): Staff, mut multipart: 
             Err(err) => errors.push(as_doc(json!({ "row": fname, "error": err.detail }))),
         }
     }
-    Ok(Json(json!({ "batch_id": batch_id, "created": created, "errors": errors })))
+    Ok(Json(
+        json!({ "batch_id": batch_id, "created": created, "errors": errors }),
+    ))
+}
+
+fn read_csv_sheet(data: &[u8]) -> ApiResult<Vec<HashMap<String, String>>> {
+    let text = String::from_utf8_lossy(data);
+    let text = text.trim_start_matches('\u{feff}');
+    let mut reader = csv::ReaderBuilder::new()
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let headers = reader
+        .headers()
+        .map_err(|_| AppError::bad("Could not read the spreadsheet"))?
+        .clone();
+    let mut rows = Vec::new();
+    for record in reader.records().take(10_000) {
+        let record = record.map_err(|_| AppError::bad("Could not read the spreadsheet"))?;
+        let mut row = HashMap::new();
+        for (i, header) in headers.iter().enumerate() {
+            row.insert(
+                header.trim().to_lowercase(),
+                record.get(i).unwrap_or("").trim().to_string(),
+            );
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+fn read_xlsx_sheet(data: &[u8]) -> ApiResult<Vec<HashMap<String, String>>> {
+    let mut workbook: Xlsx<_> = open_workbook_from_rs(Cursor::new(data.to_vec()))
+        .map_err(|_| AppError::bad("Could not read the spreadsheet"))?;
+    let range = workbook
+        .worksheet_range_at(0)
+        .ok_or_else(|| AppError::bad("Could not read the spreadsheet"))?
+        .map_err(|_| AppError::bad("Could not read the spreadsheet"))?;
+    let mut iter = range.rows();
+    let Some(head) = iter.next() else {
+        return Ok(Vec::new());
+    };
+    let headers: Vec<String> = head
+        .iter()
+        .map(|c| c.to_string().trim().to_string())
+        .collect();
+    let mut rows = Vec::new();
+    for row in iter.take(10_000) {
+        let mut map = HashMap::new();
+        for (i, cell) in row.iter().enumerate() {
+            if i >= headers.len() || headers[i].is_empty() {
+                continue;
+            }
+            let value = match cell {
+                Data::Empty => String::new(),
+                Data::Float(f) if f.fract() == 0.0 => format!("{}", *f as i64),
+                other => other.to_string(),
+            };
+            map.insert(headers[i].to_lowercase(), value.trim().to_string());
+        }
+        rows.push(map);
+    }
+    Ok(rows)
 }
 
 fn read_sheet(filename: &str, data: &[u8]) -> ApiResult<Vec<HashMap<String, String>>> {
     let name = filename.to_lowercase();
     if name.ends_with(".csv") {
-        let text = String::from_utf8_lossy(data);
-        let text = text.trim_start_matches('\u{feff}');
-        let mut reader = csv::ReaderBuilder::new().flexible(true).from_reader(text.as_bytes());
-        let headers = reader.headers().map_err(|_| AppError::bad("Could not read the spreadsheet"))?.clone();
-        let mut rows = Vec::new();
-        for record in reader.records() {
-            let record = record.map_err(|_| AppError::bad("Could not read the spreadsheet"))?;
-            let mut row = HashMap::new();
-            for (i, header) in headers.iter().enumerate() {
-                row.insert(header.trim().to_lowercase(), record.get(i).unwrap_or("").trim().to_string());
-            }
-            rows.push(row);
-        }
-        return Ok(rows);
+        read_csv_sheet(data)
+    } else if name.ends_with(".xlsx") {
+        read_xlsx_sheet(data)
+    } else {
+        Err(AppError::bad("Upload a .csv or .xlsx file"))
     }
-    if name.ends_with(".xlsx") {
-        let mut workbook: Xlsx<_> = open_workbook_from_rs(Cursor::new(data.to_vec()))
-            .map_err(|_| AppError::bad("Could not read the spreadsheet"))?;
-        let range = workbook
-            .worksheet_range_at(0)
-            .ok_or_else(|| AppError::bad("Could not read the spreadsheet"))?
-            .map_err(|_| AppError::bad("Could not read the spreadsheet"))?;
-        let mut iter = range.rows();
-        let Some(head) = iter.next() else {
-            return Ok(Vec::new());
-        };
-        let headers: Vec<String> = head
-            .iter()
-            .map(|c| match c {
-                Data::Empty => String::new(),
-                other => other.to_string().trim().to_string(),
-            })
-            .collect();
-        let mut rows = Vec::new();
-        for row in iter {
-            let mut map = HashMap::new();
-            for (i, cell) in row.iter().enumerate() {
-                if i >= headers.len() || headers[i].is_empty() {
-                    continue;
-                }
-                let value = match cell {
-                    Data::Empty => String::new(),
-                    Data::Float(f) => {
-                        if f.fract() == 0.0 {
-                            format!("{}", *f as i64)
-                        } else {
-                            f.to_string()
-                        }
-                    }
-                    other => other.to_string(),
-                };
-                map.insert(headers[i].to_lowercase(), value.trim().to_string());
-            }
-            rows.push(map);
-        }
-        return Ok(rows);
-    }
-    Err(AppError::bad("Upload a .csv or .xlsx file"))
 }
 
-async fn bulk_sheet(State(st): State<AppState>, Staff(m): Staff, mut multipart: Multipart) -> ApiResult<Json<Value>> {
+async fn bulk_sheet(
+    State(st): State<AppState>,
+    Staff(m): Staff,
+    mut multipart: Multipart,
+) -> ApiResult<Json<Value>> {
     let mut form_id = String::new();
     let mut filename = String::new();
     let mut data: Vec<u8> = Vec::new();
-    while let Some(field) = multipart.next_field().await.map_err(|e| AppError::bad(e.to_string()))? {
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::bad(e.to_string()))?
+    {
         match field.name().unwrap_or("") {
             "file" => {
                 filename = field.file_name().unwrap_or("").to_string();
-                data = field.bytes().await.map_err(|e| AppError::bad(e.to_string()))?.to_vec();
+                data = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::bad(e.to_string()))?
+                    .to_vec();
             }
             "form_id" => form_id = field.text().await.unwrap_or_default(),
             _ => {}
@@ -450,13 +522,19 @@ async fn bulk_sheet(State(st): State<AppState>, Staff(m): Staff, mut multipart: 
             .collect();
         let channel = row
             .get("channel")
-            .map(|c| c.to_lowercase().replace('-', "_").replace(' ', "_"))
+            .map(|c| c.to_lowercase().replace(['-', ' '], "_"))
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| "voice".to_string());
-        let key = row.get("form").cloned().filter(|k| !k.is_empty()).unwrap_or_else(|| form_id.clone());
+        let key = row
+            .get("form")
+            .cloned()
+            .filter(|k| !k.is_empty())
+            .unwrap_or_else(|| form_id.clone());
         let form = forms
             .iter()
-            .find(|f| doc_str(f, "id") == key || doc_str(f, "name").to_lowercase() == key.to_lowercase())
+            .find(|f| {
+                doc_str(f, "id") == key || doc_str(f, "name").to_lowercase() == key.to_lowercase()
+            })
             .or_else(|| {
                 forms.iter().find(|f| {
                     let c = doc_str(f, "channel");
@@ -496,7 +574,9 @@ async fn bulk_sheet(State(st): State<AppState>, Staff(m): Staff, mut multipart: 
             Err(err) => errors.push(as_doc(json!({ "row": n + 2, "error": err.detail }))),
         }
     }
-    Ok(Json(json!({ "batch_id": batch_id, "created": created, "errors": errors })))
+    Ok(Json(
+        json!({ "batch_id": batch_id, "created": created, "errors": errors }),
+    ))
 }
 
 async fn interaction_audio(
@@ -532,13 +612,18 @@ async fn interaction_audio(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }
 
-async fn list_interactions(State(st): State<AppState>, Member(m): Member) -> ApiResult<Json<Vec<Document>>> {
+async fn list_interactions(
+    State(st): State<AppState>,
+    Member(m): Member,
+) -> ApiResult<Json<Vec<Document>>> {
     Ok(Json(
         db::find(
             &st.db,
             "interactions",
             DbQuery::new(agent_scope(&m))
-                .project(as_doc(json!( { "transcript": 0, "criteria_results": 0, "segments": 0 })))
+                .project(as_doc(
+                    json!( { "transcript": 0, "criteria_results": 0, "segments": 0 }),
+                ))
                 .sort(as_doc(json!( { "created_at": -1 })))
                 .limit(500),
         )
@@ -558,7 +643,11 @@ async fn get_interaction(
     Ok(Json(db::get_or_404(&st.db, "interactions", filter).await?))
 }
 
-async fn rescore(State(st): State<AppState>, Staff(_m): Staff, Path(iid): Path<String>) -> ApiResult<Json<Value>> {
+async fn rescore(
+    State(st): State<AppState>,
+    Staff(_m): Staff,
+    Path(iid): Path<String>,
+) -> ApiResult<Json<Value>> {
     db::get_or_404(&st.db, "interactions", as_doc(json!( { "id": &iid }))).await?;
     db::update(
         &st.db,
@@ -575,7 +664,11 @@ async fn rescore(State(st): State<AppState>, Staff(_m): Staff, Path(iid): Path<S
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn delete_interaction(State(st): State<AppState>, Qa(_m): Qa, Path(iid): Path<String>) -> ApiResult<Json<Value>> {
+async fn delete_interaction(
+    State(st): State<AppState>,
+    Qa(_m): Qa,
+    Path(iid): Path<String>,
+) -> ApiResult<Json<Value>> {
     if db::delete_one(&st.db, "interactions", as_doc(json!( { "id": &iid }))).await? == 0 {
         return Err(crate::error::not_found());
     }
@@ -607,7 +700,9 @@ async fn raise_dispute(
         }
     }
     if doc_array(&doc, "dispute_history").len() >= 2 {
-        return Err(AppError::conflict("This score has already been reviewed twice"));
+        return Err(AppError::conflict(
+            "This score has already been reviewed twice",
+        ));
     }
     let valid: Vec<String> = doc_array(&doc, "criteria_results")
         .iter()
@@ -630,9 +725,18 @@ async fn raise_dispute(
     }));
     let mut update = as_doc(json!( { "$set": { "dispute": dispute.clone() } }));
     if previous.is_some() {
-        update.insert("$push".to_string(), as_doc(json!( { "dispute_history": previous })));
+        update.insert(
+            "$push".to_string(),
+            as_doc(json!( { "dispute_history": previous })),
+        );
     }
-    db::update(&st.db, "interactions", as_doc(json!( { "id": &iid })), update).await?;
+    db::update(
+        &st.db,
+        "interactions",
+        as_doc(json!( { "id": &iid })),
+        update,
+    )
+    .await?;
     Ok(Json(dispute))
 }
 
@@ -643,7 +747,11 @@ async fn resolve_dispute(
     Json(body): Json<ResolveIn>,
 ) -> ApiResult<Json<Document>> {
     let doc = db::get_or_404(&st.db, "interactions", as_doc(json!( { "id": &iid }))).await?;
-    let dispute = doc.get("dispute").and_then(|d| d.as_object()).cloned().unwrap_or_default();
+    let dispute = doc
+        .get("dispute")
+        .and_then(|d| d.as_object())
+        .cloned()
+        .unwrap_or_default();
     if doc_str(&dispute, "status") != "open" {
         return Err(AppError::conflict("No open dispute"));
     }
@@ -669,11 +777,25 @@ async fn resolve_dispute(
         set.insert("overall_score".to_string(), score);
         set.insert("auto_failed".to_string(), false);
         set.insert("dispute.new_score".to_string(), score);
-        set.insert("original_score".to_string(), doc.get("original_score").cloned().unwrap_or(Value::from(old_score)));
+        set.insert(
+            "original_score".to_string(),
+            doc.get("original_score")
+                .cloned()
+                .unwrap_or(Value::from(old_score)),
+        );
     }
     db::set_fields(&st.db, "interactions", as_doc(json!( { "id": &iid })), set).await?;
     if let Some(score) = new_score {
-        super::qa::record_score_change(&st.db, &iid, old_score, score, "dispute", &m, body.note.trim()).await?;
+        super::qa::record_score_change(
+            &st.db,
+            &iid,
+            old_score,
+            score,
+            "dispute",
+            &m,
+            body.note.trim(),
+        )
+        .await?;
     }
     Ok(Json(
         db::get_or_404(&st.db, "interactions", as_doc(json!( { "id": &iid }))).await?,
@@ -703,7 +825,9 @@ async fn list_disputes(
             &st.db,
             "interactions",
             DbQuery::new(filter)
-                .project(as_doc(json!( { "transcript": 0, "segments": 0, "criteria_results": 0 })))
+                .project(as_doc(
+                    json!( { "transcript": 0, "segments": 0, "criteria_results": 0 }),
+                ))
                 .sort(as_doc(json!( { "dispute.raised_at": -1 })))
                 .limit(500),
         )
@@ -734,7 +858,13 @@ async fn save_self_review(
         "notes": notes.iter().map(|n| Value::from(as_doc(json!( { "t": n.t, "text": &n.text })))).collect::<Vec<_>>(),
         "updated_at": now(),
     }));
-    db::set_fields(&st.db, "interactions", as_doc(json!( { "id": &iid })), as_doc(json!( { "self_review": &review }))).await?;
+    db::set_fields(
+        &st.db,
+        "interactions",
+        as_doc(json!( { "id": &iid })),
+        as_doc(json!( { "self_review": &review })),
+    )
+    .await?;
     Ok(Json(review))
 }
 
@@ -799,18 +929,28 @@ fn cal_view(cal: &Document, m: &Document) -> Document {
     let mut out = cal.clone();
     out.insert(
         "scores",
-        if reveal { Value::from(scores.clone()) } else { Value::Array(Vec::new()) },
+        if reveal {
+            Value::from(scores.clone())
+        } else {
+            Value::Array(Vec::new())
+        },
     );
     out.insert("revealed".to_string(), reveal);
     out.insert("submitted".to_string(), mine.is_some());
     out.insert("submitted_count".to_string(), scores.len() as i64);
     let mut spread = Document::new();
     if reveal && !scores.is_empty() {
-        for c in doc_array(cal, "criteria").iter().filter_map(|c| c.as_object()) {
+        for c in doc_array(cal, "criteria")
+            .iter()
+            .filter_map(|c| c.as_object())
+        {
             let id = doc_str(c, "id");
             let mut values: Vec<f64> = vec![doc_f64(c, "ai_score")];
             for s in scores.iter().filter_map(|s| s.as_object()) {
-                for item in doc_array(s, "criteria").iter().filter_map(|x| x.as_object()) {
+                for item in doc_array(s, "criteria")
+                    .iter()
+                    .filter_map(|x| x.as_object())
+                {
                     if doc_str(item, "id") == id {
                         values.push(doc_f64(item, "score"));
                     }
@@ -838,7 +978,9 @@ async fn list_calibrations(
     let cals = db::find(
         &st.db,
         "calibrations",
-        DbQuery::new(filter).sort(as_doc(json!( { "created_at": -1 }))).limit(300),
+        DbQuery::new(filter)
+            .sort(as_doc(json!( { "created_at": -1 })))
+            .limit(300),
     )
     .await?;
     Ok(Json(cals.iter().map(|c| cal_view(c, &m)).collect()))
@@ -849,7 +991,12 @@ async fn create_calibration(
     Staff(m): Staff,
     Json(body): Json<CalibrationIn>,
 ) -> ApiResult<Json<Document>> {
-    let it = db::get_or_404(&st.db, "interactions", as_doc(json!( { "id": &body.interaction_id }))).await?;
+    let it = db::get_or_404(
+        &st.db,
+        "interactions",
+        as_doc(json!( { "id": &body.interaction_id })),
+    )
+    .await?;
     if doc_str(&it, "status") != "scored" {
         return Err(AppError::bad("Pick a scored interaction"));
     }
@@ -873,7 +1020,11 @@ async fn create_calibration(
         ));
     }
     let title = if body.title.trim().is_empty() {
-        format!("Calibrate {} · {}", doc_str(&it, "agent_name"), doc_str(&it, "form_name"))
+        format!(
+            "Calibrate {} · {}",
+            doc_str(&it, "agent_name"),
+            doc_str(&it, "form_name")
+        )
     } else {
         body.title.trim().to_string()
     };
@@ -917,7 +1068,9 @@ async fn create_calibration(
 async fn get_cal(db: &crate::db::Db, cid: &str, m: &Document) -> ApiResult<Document> {
     let cal = db::get_or_404(db, "calibrations", as_doc(json!( { "id": cid }))).await?;
     let uid = doc_str(m, "user_id");
-    let participant = doc_array(&cal, "participant_ids").iter().any(|p| p.as_str() == Some(uid.as_str()));
+    let participant = doc_array(&cal, "participant_ids")
+        .iter()
+        .any(|p| p.as_str() == Some(uid.as_str()));
     if role_of(m) != "admin" && uid != doc_str(&cal, "created_by") && !participant {
         return Err(crate::error::not_found());
     }
@@ -944,7 +1097,10 @@ async fn score_calibration(
         return Err(AppError::conflict("This session is closed"));
     }
     let uid = doc_str(&m, "user_id");
-    if !doc_array(&cal, "participant_ids").iter().any(|p| p.as_str() == Some(uid.as_str())) {
+    if !doc_array(&cal, "participant_ids")
+        .iter()
+        .any(|p| p.as_str() == Some(uid.as_str()))
+    {
         return Err(AppError::forbidden("You are not a participant"));
     }
     let got = check_criteria(&cal, &body.criteria)?;
@@ -1015,7 +1171,14 @@ async fn close_calibration(
         "applied": body.apply_to_interaction,
     }));
     let it = if body.apply_to_interaction {
-        Some(db::get_or_404(&st.db, "interactions", as_doc(json!( { "id": doc_str(&cal, "interaction_id") }))).await?)
+        Some(
+            db::get_or_404(
+                &st.db,
+                "interactions",
+                as_doc(json!( { "id": doc_str(&cal, "interaction_id") })),
+            )
+            .await?,
+        )
     } else {
         None
     };
