@@ -7,6 +7,45 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
+export const VOICE_SECTION_B_FIELDS = [
+  { key: "Call Date", label: "Call Date", type: "text", placeholder: "YYYY-MM-DD" },
+  { key: "Call Time", label: "Call Time", type: "text", placeholder: "HH:MM:SS" },
+  { key: "Call ID", label: "Call / Recording ID", type: "text" },
+  { key: "Customer Phone", label: "Customer Phone / ANI", type: "text" },
+  { key: "Queue", label: "Queue / Skill", type: "text" },
+  { key: "Call Duration", label: "Call Duration", type: "text", placeholder: "00:05:30" },
+  { key: "Issue Category", label: "Issue Category", type: "text" },
+  { key: "Disposition", label: "Call Disposition", type: "text" },
+  { key: "Observations", label: "Call Observations", type: "text" },
+  { key: "Ldap Location", label: "Site / Location", type: "text" },
+  { key: "Ztp", label: "ZTP", type: "select", options: ["No", "Yes"] },
+];
+
+export const CHAT_SECTION_B_FIELDS = [
+  { key: "Interaction Date", label: "Interaction Date", type: "text", placeholder: "YYYY-MM-DD" },
+  { key: "Interaction Time", label: "Interaction Time", type: "text", placeholder: "HH:MM:SS" },
+  { key: "Chat Ticket Id", label: "Ticket / Thread ID", type: "text" },
+  { key: "Channel Source", label: "Sub-Channel", type: "select", options: ["Chat", "Email", "WhatsApp"] },
+  { key: "Customer Contact", label: "Customer Email / Handle", type: "text" },
+  { key: "Queue", label: "Queue", type: "text" },
+  { key: "Issue Category", label: "Issue Category", type: "text" },
+  { key: "Issue Sub Category", label: "Sub-Category", type: "text" },
+  { key: "Observations", label: "Observations", type: "text" },
+  { key: "Ldap Location", label: "Location", type: "text" },
+  { key: "Ztp", label: "ZTP", type: "select", options: ["No", "Yes"] },
+];
+
+export const INSTORE_SECTION_B_FIELDS = [
+  { key: "Visit Date", label: "Visit Date", type: "text", placeholder: "YYYY-MM-DD" },
+  { key: "Visit Time", label: "Visit Time", type: "text", placeholder: "HH:MM:SS" },
+  { key: "Store Code", label: "Store / Branch Code", type: "text" },
+  { key: "Order Id", label: "Receipt / Order ID", type: "text" },
+  { key: "Issue Category", label: "Issue Category", type: "text" },
+  { key: "Observations", label: "Observations", type: "text" },
+  { key: "Ldap Location", label: "City / Location", type: "text" },
+  { key: "Ztp", label: "ZTP", type: "select", options: ["No", "Yes"] },
+];
+
 export const DEFAULT_SECTION_B_FIELDS = [
   { key: "Escalation Date", label: "Escalation / Interaction Date", type: "text", placeholder: "YYYY-MM-DD" },
   { key: "Escalation Time", label: "Escalation / Interaction Time", type: "text", placeholder: "HH:MM:SS" },
@@ -27,6 +66,17 @@ export const DEFAULT_SECTION_B_FIELDS = [
   { key: "Ldap Location", label: "Location", type: "text" },
   { key: "Ztp", label: "ZTP", type: "select", options: ["No", "Yes"] },
 ];
+
+export function fieldsForForm(form) {
+  if (Array.isArray(form?.section_b_fields) && form.section_b_fields.length > 0) {
+    return form.section_b_fields;
+  }
+  const ch = String(form?.channel || "").toLowerCase();
+  if (ch === "voice") return VOICE_SECTION_B_FIELDS;
+  if (ch === "chat") return CHAT_SECTION_B_FIELDS;
+  if (ch === "in_store") return INSTORE_SECTION_B_FIELDS;
+  return DEFAULT_SECTION_B_FIELDS;
+}
 
 const REASON_OPTIONS = ["None selected", "SOP Gap", "Process Error", "Communication Gap", "Compliance Breach", "Tool / System Issue", "Other"];
 
@@ -143,18 +193,13 @@ export default function GenericAuditFormModal({
     clientName: existingAudit?.["client_name"] || activeForm?.client_name || "",
   });
 
-  const sectionBFields = useMemo(() => {
-    if (Array.isArray(activeForm?.section_b_fields) && activeForm.section_b_fields.length > 0) {
-      return activeForm.section_b_fields;
-    }
-    return DEFAULT_SECTION_B_FIELDS;
-  }, [activeForm]);
+  const sectionBFields = useMemo(() => fieldsForForm(activeForm), [activeForm]);
 
   const [sectionB, setSectionB] = useState(() => {
     const init = {};
     const savedB = existingAudit?.section_b || {};
-    DEFAULT_SECTION_B_FIELDS.forEach((f) => {
-      init[f.key] = savedB[f.key] ?? existingAudit?.[f.key] ?? (f.key === "Ztp" || f.key === "Ews Flagged On Onesupport" ? "No" : "");
+    fieldsForForm(activeForm).forEach((f) => {
+      init[f.key] = savedB[f.key] ?? existingAudit?.[f.key] ?? (f.type === "select" && f.options?.[0] ? f.options[0] : "");
     });
     return init;
   });
@@ -166,6 +211,11 @@ export default function GenericAuditFormModal({
     if (!existingAudit) {
       setRows(buildInitialRows(activeForm, null));
       setSectionA((prev) => ({ ...prev, clientName: activeForm?.client_name || prev.clientName }));
+      const nextB = {};
+      fieldsForForm(activeForm).forEach((f) => {
+        nextB[f.key] = f.type === "select" && f.options?.[0] ? f.options[0] : "";
+      });
+      setSectionB(nextB);
     }
   }, [activeForm, existingAudit]);
 

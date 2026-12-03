@@ -162,6 +162,8 @@ function FormEditor({ form, onClose, onSaved }) {
         name: f.name,
         form_id: f.form_id || f.id,
         process_name: f.process_name || f.name,
+        client_name: f.client_name || "",
+        section_b_fields: Array.isArray(f.section_b_fields) ? f.section_b_fields.filter((x) => x.label?.trim()) : [],
         description: f.description,
         channel: f.channel,
         criteria: f.criteria,
@@ -268,6 +270,78 @@ function FormEditor({ form, onClose, onSaved }) {
               />
             ))}
           </div>
+        </div>
+
+        <div className="border-t border-slate-100 pt-4">
+          <div className="flex items-center justify-between mb-2">
+            <div>
+              <div className="label-mono">Section B — Custom Metadata Fields (Optional)</div>
+              <p className="text-[11px] text-slate-400">
+                Leave empty to use channel defaults (Voice / Chat / In-Store / SM FORM), or define custom fields for this client/process.
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setF({
+                  ...f,
+                  section_b_fields: [
+                    ...(f.section_b_fields || []),
+                    { key: `field_${Date.now()}`, label: "", type: "text" },
+                  ],
+                })
+              }
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" /> Add Metadata Field
+            </Button>
+          </div>
+          {(f.section_b_fields || []).length > 0 && (
+            <div className="space-y-2 max-h-40 overflow-y-auto p-1">
+              {f.section_b_fields.map((sb, idx) => (
+                <div key={sb.key || idx} className="grid grid-cols-12 gap-2 items-center">
+                  <Input
+                    className="col-span-5 h-8 text-xs"
+                    placeholder="Field Label (e.g. Ticket ID)"
+                    value={sb.label || ""}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const next = f.section_b_fields.map((x, j) =>
+                        j === idx ? { ...x, label: val, key: val.trim() || x.key } : x,
+                      );
+                      setF({ ...f, section_b_fields: next });
+                    }}
+                  />
+                  <NativeSelect
+                    value={sb.type || "text"}
+                    onChange={(v) => {
+                      const next = f.section_b_fields.map((x, j) =>
+                        j === idx ? { ...x, type: v, options: v === "select" ? x.options || ["Yes", "No", "NA"] : undefined } : x,
+                      );
+                      setF({ ...f, section_b_fields: next });
+                    }}
+                    options={[
+                      { value: "text", label: "Text Input" },
+                      { value: "select", label: "Dropdown (Yes/No/NA)" },
+                    ]}
+                    className="col-span-5 h-8 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="col-span-2 h-8 text-slate-400 hover:text-red-500"
+                    onClick={() =>
+                      setF({ ...f, section_b_fields: f.section_b_fields.filter((_, j) => j !== idx) })
+                    }
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-between pt-4 border-t border-slate-200">
