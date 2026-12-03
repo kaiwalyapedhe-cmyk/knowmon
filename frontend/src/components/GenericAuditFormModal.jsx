@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Loader2, Printer, Save } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, Printer, Save, Star } from "lucide-react";
 import { toast } from "sonner";
 import { useApi, errMsg } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -177,6 +177,193 @@ function buildInitialAnswers(sections, existingAudit) {
     }
   }
   return rows;
+}
+
+function renderMetadataControl(field, value, onChange) {
+  const opts = Array.isArray(field.options) && field.options.length > 0 ? field.options : ["Option 1", "Option 2"];
+  const scaleMax = Math.max(2, Math.min(10, Number(field.scale_max) || 5));
+
+  switch (field.type) {
+    case "select":
+      return (
+        <Select value={String(value || opts[0])} onValueChange={onChange}>
+          <SelectTrigger className="col-span-2 h-8 text-xs bg-white">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {opts.map((opt) => (
+              <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      );
+    case "radio":
+      return (
+        <div className="col-span-2 flex flex-wrap gap-3 py-1">
+          {opts.map((opt) => (
+            <label key={opt} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+              <input
+                type="radio"
+                name={`radio-${field.key}`}
+                checked={value === opt}
+                onChange={() => onChange(opt)}
+                className="h-3.5 w-3.5 text-[#1B3F94]"
+              />
+              <span>{opt}</span>
+            </label>
+          ))}
+        </div>
+      );
+    case "checkboxes": {
+      const selected = Array.isArray(value) ? value : [];
+      const toggle = (opt) =>
+        onChange(selected.includes(opt) ? selected.filter((x) => x !== opt) : [...selected, opt]);
+      return (
+        <div className="col-span-2 flex flex-wrap gap-3 py-1">
+          {opts.map((opt) => (
+            <label key={opt} className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+              <input
+                type="checkbox"
+                checked={selected.includes(opt)}
+                onChange={() => toggle(opt)}
+                className="h-3.5 w-3.5 rounded border-slate-300"
+              />
+              <span>{opt}</span>
+            </label>
+          ))}
+        </div>
+      );
+    }
+    case "linear_scale":
+      return (
+        <div className="col-span-2 flex flex-wrap items-center gap-2 py-1">
+          {Array.from({ length: scaleMax }, (_, idx) => idx + 1).map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => onChange(n)}
+              className={`h-7 w-7 rounded-full border text-xs font-semibold transition-colors ${
+                Number(value) === n
+                  ? "bg-[#16357F] text-white border-[#16357F]"
+                  : "bg-white text-slate-700 border-slate-300 hover:border-[#16357F]"
+              }`}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+      );
+    case "rating":
+      return (
+        <div className="col-span-2 flex items-center gap-1 py-1">
+          {Array.from({ length: scaleMax }, (_, idx) => idx + 1).map((n) => {
+            const active = Number(value) >= n;
+            return (
+              <button key={n} type="button" onClick={() => onChange(n)} className="p-0.5">
+                <Star className={`h-5 w-5 ${active ? "fill-amber-400 text-amber-400" : "text-slate-300"}`} />
+              </button>
+            );
+          })}
+          {Number(value) > 0 && <span className="ml-1.5 text-[11px] font-mono text-slate-500">{value}/{scaleMax}</span>}
+        </div>
+      );
+    case "mc_grid":
+    case "tick_grid": {
+      const gridRows = Array.isArray(field.rows) && field.rows.length ? field.rows : ["Row 1", "Row 2"];
+      const gridCols = Array.isArray(field.columns) && field.columns.length ? field.columns : ["Col 1", "Col 2", "Col 3"];
+      const gridVal = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      const isTick = field.type === "tick_grid";
+      return (
+        <div className="col-span-2 overflow-x-auto border border-slate-200 rounded bg-white">
+          <table className="w-full text-[11px]">
+            <thead className="bg-slate-50 border-b border-slate-200">
+              <tr>
+                <th className="p-1.5 text-left" />
+                {gridCols.map((c) => (
+                  <th key={c} className="p-1.5 text-center font-semibold text-slate-600">{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {gridRows.map((r) => (
+                <tr key={r}>
+                  <td className="p-1.5 font-medium text-slate-700">{r}</td>
+                  {gridCols.map((c) => {
+                    const checked = isTick ? Array.isArray(gridVal[r]) && gridVal[r].includes(c) : gridVal[r] === c;
+                    return (
+                      <td key={c} className="p-1.5 text-center">
+                        <input
+                          type={isTick ? "checkbox" : "radio"}
+                          name={`grid-${field.key}-${r}`}
+                          checked={checked}
+                          onChange={() => {
+                            if (isTick) {
+                              const cur = Array.isArray(gridVal[r]) ? gridVal[r] : [];
+                              const nextR = cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c];
+                              onChange({ ...gridVal, [r]: nextR });
+                            } else {
+                              onChange({ ...gridVal, [r]: c });
+                            }
+                          }}
+                        />
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+    case "file":
+      return (
+        <div className="col-span-2 flex flex-col gap-1">
+          <Input
+            type="file"
+            accept={field.placeholder || undefined}
+            className="h-8 text-xs bg-white"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              onChange({ name: file.name, size: file.size, type: file.type });
+            }}
+          />
+          {value?.name && <span className="text-[11px] text-slate-500 font-mono">Attached: {value.name}</span>}
+        </div>
+      );
+    case "textarea":
+      return (
+        <textarea
+          rows={2}
+          className="col-span-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#1B3F94]"
+          placeholder={field.placeholder || ""}
+          value={String(value ?? "")}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      );
+    case "checkbox":
+      return (
+        <div className="col-span-2 flex items-center">
+          <input
+            type="checkbox"
+            checked={Boolean(value)}
+            onChange={(e) => onChange(e.target.checked)}
+            className="h-4 w-4 rounded border-slate-300"
+          />
+        </div>
+      );
+    default:
+      return (
+        <Input
+          type={["number", "date", "time"].includes(field.type) ? field.type : "text"}
+          className="col-span-2 h-8 text-xs"
+          placeholder={field.placeholder || ""}
+          value={String(value ?? "")}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      );
+  }
 }
 
 function SectionBox({ title, defaultOpen = true, children }) {
@@ -469,54 +656,20 @@ export default function GenericAuditFormModal({
                       </Select>
                     </div>
                   )}
-                  {(sec.fields || []).map((field) => (
-                    <div key={field.key} className="grid grid-cols-3 items-center gap-2">
-                      <span className="font-semibold text-slate-700 break-words">
-                        {field.label}
-                        {field.required && <span className="text-red-500 ml-0.5">*</span>}
-                      </span>
-                      {field.type === "select" && Array.isArray(field.options) && field.options.length > 0 ? (
-                        <Select
-                          value={String(metaValues[field.key] || field.options[0])}
-                          onValueChange={(v) => setMetaValues((prev) => ({ ...prev, [field.key]: v }))}
-                        >
-                          <SelectTrigger className="col-span-2 h-8 text-xs bg-white">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {field.options.map((opt) => (
-                              <SelectItem key={opt} value={opt}>{opt}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      ) : field.type === "textarea" ? (
-                        <textarea
-                          rows={2}
-                          className="col-span-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#1B3F94]"
-                          placeholder={field.placeholder || ""}
-                          value={String(metaValues[field.key] ?? "")}
-                          onChange={(e) => setMetaValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                        />
-                      ) : field.type === "checkbox" ? (
-                        <div className="col-span-2 flex items-center">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(metaValues[field.key])}
-                            onChange={(e) => setMetaValues((prev) => ({ ...prev, [field.key]: e.target.checked }))}
-                            className="h-4 w-4 rounded border-slate-300"
-                          />
-                        </div>
-                      ) : (
-                        <Input
-                          type={["number", "date", "time"].includes(field.type) ? field.type : "text"}
-                          className="col-span-2 h-8 text-xs"
-                          placeholder={field.placeholder || ""}
-                          value={String(metaValues[field.key] ?? "")}
-                          onChange={(e) => setMetaValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                        />
-                      )}
-                    </div>
-                  ))}
+                  {(sec.fields || []).map((field) => {
+                    const isWide = ["mc_grid", "tick_grid", "textarea"].includes(field.type);
+                    return (
+                      <div key={field.key} className={`grid grid-cols-3 items-start gap-2 ${isWide ? "md:col-span-2" : ""}`}>
+                        <span className="font-semibold text-slate-700 break-words pt-1.5">
+                          {field.label}
+                          {field.required && <span className="text-red-500 ml-0.5">*</span>}
+                        </span>
+                        {renderMetadataControl(field, metaValues[field.key], (val) =>
+                          setMetaValues((prev) => ({ ...prev, [field.key]: val })),
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </SectionBox>
             ) : (

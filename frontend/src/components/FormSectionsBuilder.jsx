@@ -212,32 +212,77 @@ export default function FormSectionsBuilder({ sections, onChange, formMeta }) {
                     <NativeSelect
                       value={fld.type || "text"}
                       onChange={(v) => {
-                        const next = sec.fields.map((x, j) =>
-                          j === fIdx ? { ...x, type: v, options: v === "select" ? (x.options?.length ? x.options : ["Yes", "No", "NA"]) : [] } : x,
-                        );
+                        const next = sec.fields.map((x, j) => {
+                          if (j !== fIdx) return x;
+                          const needsOpts = ["select", "radio", "checkboxes"].includes(v);
+                          const needsGrid = ["mc_grid", "tick_grid"].includes(v);
+                          return {
+                            ...x,
+                            type: v,
+                            options: needsOpts ? (x.options?.length ? x.options : ["Option 1", "Option 2"]) : [],
+                            rows: needsGrid ? (x.rows?.length ? x.rows : ["Row 1", "Row 2"]) : x.rows,
+                            columns: needsGrid ? (x.columns?.length ? x.columns : ["Col 1", "Col 2", "Col 3"]) : x.columns,
+                            scale_max: v === "linear_scale" || v === "rating" ? (x.scale_max || 5) : x.scale_max,
+                          };
+                        });
                         updateSection(sIdx, { fields: next });
                       }}
                       options={[
-                        { value: "text", label: "Text" },
-                        { value: "textarea", label: "Textarea" },
-                        { value: "number", label: "Number" },
+                        { value: "text", label: "Short answer" },
+                        { value: "textarea", label: "Paragraph" },
+                        { value: "radio", label: "Multiple choice" },
+                        { value: "checkboxes", label: "Checkboxes" },
+                        { value: "select", label: "Drop-down" },
+                        { value: "file", label: "File upload" },
+                        { value: "linear_scale", label: "Linear scale (1-5)" },
+                        { value: "rating", label: "Rating (Stars)" },
+                        { value: "mc_grid", label: "Multiple-choice grid" },
+                        { value: "tick_grid", label: "Tick box grid" },
                         { value: "date", label: "Date" },
                         { value: "time", label: "Time" },
-                        { value: "select", label: "Dropdown" },
-                        { value: "checkbox", label: "Checkbox" },
+                        { value: "number", label: "Number" },
                       ]}
                       className="col-span-2 h-7 text-xs"
                     />
                     <Input
                       className="col-span-3 h-7 text-xs"
-                      placeholder={fld.type === "select" ? "Options: A, B, C" : "Placeholder"}
-                      value={fld.type === "select" ? (Array.isArray(fld.options) ? fld.options.join(", ") : "") : fld.placeholder || ""}
+                      placeholder={
+                        ["select", "radio", "checkboxes"].includes(fld.type)
+                          ? "Options: A, B, C"
+                          : ["mc_grid", "tick_grid"].includes(fld.type)
+                            ? "Rows | Cols (e.g. R1, R2 | C1, C2)"
+                            : fld.type === "linear_scale" || fld.type === "rating"
+                              ? "Max (e.g. 5 or 10)"
+                              : fld.type === "file"
+                                ? "Accept (e.g. .pdf,.png,.mp3)"
+                                : "Placeholder"
+                      }
+                      value={
+                        ["select", "radio", "checkboxes"].includes(fld.type)
+                          ? (Array.isArray(fld.options) ? fld.options.join(", ") : "")
+                          : ["mc_grid", "tick_grid"].includes(fld.type)
+                            ? `${(fld.rows || ["Row 1", "Row 2"]).join(", ")} | ${(fld.columns || ["Col 1", "Col 2"]).join(", ")}`
+                            : fld.type === "linear_scale" || fld.type === "rating"
+                              ? String(fld.scale_max || 5)
+                              : fld.placeholder || ""
+                      }
                       onChange={(e) => {
                         const val = e.target.value;
                         const next = sec.fields.map((x, j) => {
                           if (j !== fIdx) return x;
-                          if (x.type === "select") {
+                          if (["select", "radio", "checkboxes"].includes(x.type)) {
                             return { ...x, options: val.split(",").map((o) => o.trim()).filter(Boolean) };
+                          }
+                          if (["mc_grid", "tick_grid"].includes(x.type)) {
+                            const [rPart = "", cPart = ""] = val.split("|");
+                            return {
+                              ...x,
+                              rows: rPart.split(",").map((o) => o.trim()).filter(Boolean),
+                              columns: cPart.split(",").map((o) => o.trim()).filter(Boolean),
+                            };
+                          }
+                          if (x.type === "linear_scale" || x.type === "rating") {
+                            return { ...x, scale_max: Math.max(2, Math.min(10, Number(val) || 5)) };
                           }
                           return { ...x, placeholder: val };
                         });
