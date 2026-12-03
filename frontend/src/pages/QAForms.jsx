@@ -10,6 +10,7 @@ import { useApi, errMsg } from "@/lib/api";
 import { useMe } from "@/context/MeContext";
 import { Field, NativeSelect, PageHeader } from "@/components/common";
 import GenericAuditFormModal from "@/components/GenericAuditFormModal";
+import FormSectionsBuilder, { buildDefaultSections } from "@/components/FormSectionsBuilder";
 
 const blankCrit = () => ({ name: "", description: "", weight: 1, type: "scale", auto_fail: false, section: "Section C", domain: "Quality", parameter: "", reasons: [] });
 const CH = [
@@ -182,23 +183,43 @@ function FormEditor({ form, onClose, onSaved }) {
     name: "",
     form_id: "",
     process_name: "",
+    client_name: "",
     description: "",
     channel: "all",
     criteria: [blankCrit()],
     ...form,
+    sections: buildDefaultSections(form),
   });
 
   const save = async () => {
     try {
+      const derivedCriteria = (f.sections || [])
+        .filter((s) => s.kind === "scoring")
+        .flatMap((s) =>
+          (s.questions || []).map((q) => ({
+            id: q.id,
+            name: q.parameter || q.question || "Criterion",
+            description: q.question || q.parameter || "",
+            weight: Number(q.weight || 1),
+            type: "scale",
+            auto_fail: Boolean(q.auto_fail),
+            section: s.title || "Section C",
+            domain: q.domain || "Quality",
+            parameter: q.parameter || "",
+            reasons: Array.isArray(q.reasons) ? q.reasons : [],
+          })),
+        );
+      const secB = (f.sections || []).find((s) => s.id === "sec-b" || s.title?.startsWith("Section B"));
       const payload = {
         name: f.name,
         form_id: f.form_id || f.id,
         process_name: f.process_name || f.name,
         client_name: f.client_name || "",
-        section_b_fields: Array.isArray(f.section_b_fields) ? f.section_b_fields.filter((x) => x.label?.trim()) : [],
+        section_b_fields: secB?.fields || [],
+        sections: f.sections || [],
         description: f.description,
         channel: f.channel,
-        criteria: f.criteria,
+        criteria: derivedCriteria.length > 0 ? derivedCriteria : f.criteria,
       };
       if (f.id) {
         await api.put(`/qa-forms/${f.id}`, payload);
@@ -285,132 +306,24 @@ function FormEditor({ form, onClose, onSaved }) {
           </div>
         </div>
 
-        <div className="border-t border-slate-100 pt-4">
-          <div className="flex items-center justify-between mb-3">
-            <div className="label-mono">Rubric Criteria & Weightings</div>
-            <span className="text-xs text-slate-500 font-mono">{f.criteria?.length || 0} criteria defined</span>
-          </div>
+        <FormSectionsBuilder
+          sections={f.sections || []}
+          onChange={(nextSections) => setF({ ...f, sections: nextSections })}
+          formMeta={f}
+        />
 
-          <div className="space-y-2.5 max-h-72 overflow-y-auto p-1">
-            {(f.criteria || []).map((c, i) => (
-              <CriterionRow
-                key={i}
-                c={c}
-                i={i}
-                onChange={(v) => setCrit(i, v)}
-                onRemove={() => setF({ ...f, criteria: f.criteria.filter((_, j) => j !== i) })}
-              />
-            ))}
-          </div>
-        </div>
-
-        <div className="border-t border-slate-100 pt-4">
-          <div className="flex items-center justify-between mb-2">
-            <div>
-              <div className="label-mono">Section B — Custom Metadata Fields (Optional)</div>
-              <p className="text-[11px] text-slate-400">
-                Leave empty to use channel defaults (Voice / Chat / In-Store / SM FORM), or define custom fields for this client/process.
-              </p>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                setF({
-                  ...f,
-                  section_b_fields: [
-                    ...(f.section_b_fields || []),
-                    { key: `field_${Date.now()}`, label: "", type: "text" },
-                  ],
-                })
-              }
-            >
-              <Plus className="mr-1 h-3.5 w-3.5" /> Add Metadata Field
-            </Button>
-          </div>
-          {(f.section_b_fields || []).length > 0 && (
-            <div className="space-y-2 max-h-40 overflow-y-auto p-1">
-              {f.section_b_fields.map((sb, idx) => (
-                <div key={sb.key || idx} className="grid grid-cols-12 gap-2 items-center">
-                  <Input
-                    className="col-span-4 h-8 text-xs"
-                    placeholder="Field Label (e.g. Issue Category)"
-                    value={sb.label || ""}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const next = f.section_b_fields.map((x, j) =>
-                        j === idx ? { ...x, label: val, key: val.trim() || x.key } : x,
-                      );
-                      setF({ ...f, section_b_fields: next });
-                    }}
-                  />
-                  <NativeSelect
-                    value={sb.type || "text"}
-                    onChange={(v) => {
-                      const next = f.section_b_fields.map((x, j) =>
-                        j === idx ? { ...x, type: v, options: v === "select" ? x.options || ["Yes", "No", "NA"] : undefined } : x,
-                      );
-                      setF({ ...f, section_b_fields: next });
-                    }}
-                    options={[
-                      { value: "text", label: "Text Input" },
-                      { value: "select", label: "Dropdown" },
-                    ]}
-                    className="col-span-3 h-8 text-xs"
-                  />
-                  <Input
-                    className="col-span-4 h-8 text-xs"
-                    disabled={sb.type !== "select"}
-                    placeholder={sb.type === "select" ? "Options: A, B, C" : "—"}
-                    value={Array.isArray(sb.options) ? sb.options.join(", ") : ""}
-                    onChange={(e) => {
-                      const opts = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
-                      const next = f.section_b_fields.map((x, j) =>
-                        j === idx ? { ...x, options: opts.length ? opts : ["Yes", "No", "NA"] } : x,
-                      );
-                      setF({ ...f, section_b_fields: next });
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    className="col-span-1 h-8 text-slate-400 hover:text-red-500"
-                    onClick={() =>
-                      setF({ ...f, section_b_fields: f.section_b_fields.filter((_, j) => j !== idx) })
-                    }
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center justify-between pt-4 border-t border-slate-200">
-          <Button
-            variant="outline"
-            onClick={() => setF({ ...f, criteria: [...f.criteria, blankCrit()] })}
-            data-testid="add-criterion-btn"
-            className="border-slate-200 text-slate-700 hover:text-[#1B3F94] hover:bg-[#1B3F94]/5 font-medium"
-          >
-            <Plus className="mr-1.5 h-4 w-4 text-[#1B3F94]" /> Add Criterion
+        <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-200">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
           </Button>
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button
-              onClick={save}
-              data-testid="qa-form-save-btn"
-              disabled={!f.name || !f.criteria?.length || f.criteria.some((c) => !c.name)}
-              className="bg-[#1B3F94] hover:bg-[#153275] text-white font-medium px-6 shadow-sm"
-            >
-              Save QA Form
-            </Button>
-          </div>
+          <Button
+            onClick={save}
+            data-testid="qa-form-save-btn"
+            disabled={!f.name || !(f.sections || []).some((s) => s.kind === "scoring" && s.questions?.length)}
+            className="bg-[#1B3F94] hover:bg-[#153275] text-white font-medium px-6 shadow-sm"
+          >
+            Save QA Form
+          </Button>
         </div>
       </DialogContent>
     </Dialog>
@@ -419,7 +332,7 @@ function FormEditor({ form, onClose, onSaved }) {
 
 export default function QAForms() {
   const api = useApi();
-  const { isQA } = useMe();
+  const { isQA, canEditForms } = useMe();
   const [forms, setForms] = useState([]);
   const [editing, setEditing] = useState(null);
   const [history, setHistory] = useState(null);
@@ -467,13 +380,15 @@ export default function QAForms() {
         title="QA Forms"
         desc="Define and manage evaluation rubrics used to score interactions and CadenceCX audits. Configure weighted criteria, pass/fail thresholds, and zero-tolerance compliance triggers."
       >
-        <Button
-          data-testid="new-qa-form-btn"
-          onClick={() => setEditing({ name: "", form_id: "", process_name: "", description: "", channel: "all", criteria: [blankCrit()] })}
-          className="bg-[#1B3F94] hover:bg-[#153275] text-white font-medium shadow-sm"
-        >
-          <Plus className="mr-1.5 h-4 w-4" /> New Form
-        </Button>
+        {canEditForms && (
+          <Button
+            data-testid="new-qa-form-btn"
+            onClick={() => setEditing({ name: "", form_id: "", process_name: "", client_name: "", description: "", channel: "all", criteria: [blankCrit()] })}
+            className="bg-[#1B3F94] hover:bg-[#153275] text-white font-medium shadow-sm"
+          >
+            <Plus className="mr-1.5 h-4 w-4" /> New Form
+          </Button>
+        )}
       </PageHeader>
 
       {/* Filter and Search Bar */}
@@ -541,36 +456,40 @@ export default function QAForms() {
                   </div>
 
                   <div className="flex items-center gap-1">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-8 w-8 text-slate-500 hover:text-[#1B3F94]"
-                      title="Rubric version history"
-                      onClick={() => setHistory(f)}
-                      data-testid={`history-qa-form-${f.id}`}
-                    >
-                      <History className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-8 w-8 text-slate-500 hover:text-[#1B3F94]"
-                      title="Edit rubric"
-                      onClick={() => setEditing(f)}
-                      data-testid={`edit-qa-form-${f.id}`}
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-8 w-8 text-slate-400 hover:text-red-600"
-                      title="Delete form"
-                      onClick={() => remove(f.id)}
-                      data-testid={`delete-qa-form-${f.id}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
+                    {canEditForms && (
+                      <>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 text-slate-500 hover:text-[#1B3F94]"
+                          title="Rubric version history"
+                          onClick={() => setHistory(f)}
+                          data-testid={`history-qa-form-${f.id}`}
+                        >
+                          <History className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 text-slate-500 hover:text-[#1B3F94]"
+                          title="Edit rubric"
+                          onClick={() => setEditing(f)}
+                          data-testid={`edit-qa-form-${f.id}`}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 text-slate-400 hover:text-red-600"
+                          title="Delete form"
+                          onClick={() => remove(f.id)}
+                          data-testid={`delete-qa-form-${f.id}`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
 

@@ -3,6 +3,7 @@ import { useApi, errMsg, ldapToken, setLdapToken } from "@/lib/api";
 
 const MeContext = createContext(null);
 const ADMIN_ROLES = ["super_admin", "org_admin", "admin", "client_admin"];
+const FORM_ADMIN_ROLES = ["super_admin", "org_admin", "admin", "client_admin", "qa_manager"];
 const QA_ROLES = ["super_admin", "org_admin", "admin", "qa_manager", "qa_auditor"];
 const STAFF = [
   "super_admin",
@@ -35,6 +36,7 @@ export function MeProvider({ children }) {
     isStaff: STAFF.includes(me.role),
     isQA: QA_ROLES.includes(me.role),
     isAdmin: ADMIN_ROLES.includes(me.role),
+    canEditForms: FORM_ADMIN_ROLES.includes(me.role),
   };
   return <MeContext.Provider value={value}>{children}</MeContext.Provider>;
 }

@@ -8,47 +8,47 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 export const VOICE_SECTION_B_FIELDS = [
-  { key: "Call Date", label: "Call Date", type: "text", placeholder: "YYYY-MM-DD" },
-  { key: "Call Time", label: "Call Time", type: "text", placeholder: "HH:MM:SS" },
+  { key: "Call Date", label: "Call Date", type: "date" },
+  { key: "Call Time", label: "Call Time", type: "time" },
   { key: "Call ID", label: "Call / Recording ID", type: "text" },
   { key: "Customer Phone", label: "Customer Phone / ANI", type: "text" },
   { key: "Queue", label: "Queue / Skill", type: "text" },
   { key: "Call Duration", label: "Call Duration", type: "text", placeholder: "00:05:30" },
   { key: "Issue Category", label: "Issue Category", type: "text" },
   { key: "Disposition", label: "Call Disposition", type: "text" },
-  { key: "Observations", label: "Call Observations", type: "text" },
+  { key: "Observations", label: "Call Observations", type: "textarea" },
   { key: "Ldap Location", label: "Site / Location", type: "text" },
   { key: "Ztp", label: "ZTP", type: "select", options: ["No", "Yes"] },
 ];
 
 export const CHAT_SECTION_B_FIELDS = [
-  { key: "Interaction Date", label: "Interaction Date", type: "text", placeholder: "YYYY-MM-DD" },
-  { key: "Interaction Time", label: "Interaction Time", type: "text", placeholder: "HH:MM:SS" },
+  { key: "Interaction Date", label: "Interaction Date", type: "date" },
+  { key: "Interaction Time", label: "Interaction Time", type: "time" },
   { key: "Chat Ticket Id", label: "Ticket / Thread ID", type: "text" },
   { key: "Channel Source", label: "Sub-Channel", type: "select", options: ["Chat", "Email", "WhatsApp"] },
   { key: "Customer Contact", label: "Customer Email / Handle", type: "text" },
   { key: "Queue", label: "Queue", type: "text" },
   { key: "Issue Category", label: "Issue Category", type: "text" },
   { key: "Issue Sub Category", label: "Sub-Category", type: "text" },
-  { key: "Observations", label: "Observations", type: "text" },
+  { key: "Observations", label: "Observations", type: "textarea" },
   { key: "Ldap Location", label: "Location", type: "text" },
   { key: "Ztp", label: "ZTP", type: "select", options: ["No", "Yes"] },
 ];
 
 export const INSTORE_SECTION_B_FIELDS = [
-  { key: "Visit Date", label: "Visit Date", type: "text", placeholder: "YYYY-MM-DD" },
-  { key: "Visit Time", label: "Visit Time", type: "text", placeholder: "HH:MM:SS" },
+  { key: "Visit Date", label: "Visit Date", type: "date" },
+  { key: "Visit Time", label: "Visit Time", type: "time" },
   { key: "Store Code", label: "Store / Branch Code", type: "text" },
   { key: "Order Id", label: "Receipt / Order ID", type: "text" },
   { key: "Issue Category", label: "Issue Category", type: "text" },
-  { key: "Observations", label: "Observations", type: "text" },
+  { key: "Observations", label: "Observations", type: "textarea" },
   { key: "Ldap Location", label: "City / Location", type: "text" },
   { key: "Ztp", label: "ZTP", type: "select", options: ["No", "Yes"] },
 ];
 
 export const DEFAULT_SECTION_B_FIELDS = [
-  { key: "Escalation Date", label: "Escalation / Interaction Date", type: "text", placeholder: "YYYY-MM-DD" },
-  { key: "Escalation Time", label: "Escalation / Interaction Time", type: "text", placeholder: "HH:MM:SS" },
+  { key: "Escalation Date", label: "Escalation / Interaction Date", type: "date" },
+  { key: "Escalation Time", label: "Escalation / Interaction Time", type: "time" },
   { key: "Order Id", label: "Order / Reference ID", type: "text" },
   { key: "Ews Flagged On Onesupport", label: "EWS Flagged", type: "select", options: ["No", "Yes", "NA"] },
   { key: "Scope", label: "Scope", type: "text" },
@@ -58,7 +58,7 @@ export const DEFAULT_SECTION_B_FIELDS = [
   { key: "L2 Reason", label: "L2 Reason", type: "text" },
   { key: "Reason Categorisation", label: "Reason Categorisation", type: "text" },
   { key: "Cpt Opportunity", label: "CPT Opportunity", type: "text" },
-  { key: "Observations", label: "Observations", type: "text" },
+  { key: "Observations", label: "Observations", type: "textarea" },
   { key: "Chat Ticket Id", label: "Chat / Ticket ID", type: "text" },
   { key: "Escalation Type", label: "Escalation Type", type: "text" },
   { key: "Ldap Id", label: "LDAP ID", type: "text" },
@@ -80,77 +80,103 @@ export function fieldsForForm(form) {
 
 const DEFAULT_REASONS = ["None selected", "SOP Gap", "Process Error", "Communication Gap", "Compliance Breach", "Tool / System Issue", "Other"];
 
-function buildInitialRows(form, existingAudit) {
-  const savedAnswers = Array.isArray(existingAudit?.section_answers) ? existingAudit.section_answers : [];
-  if (savedAnswers.length > 0) {
-    return savedAnswers.map((r, i) => ({
-      id: r.id || `row-${i}`,
-      section: r.section || "Section C",
-      domain: r.domain || "General",
-      parameter: r.parameter || "Standard",
-      question: r.question || `Question ${i + 1}`,
-      weight: Number(r.weight || 1),
-      auto_fail: Boolean(r.auto_fail),
-      reasons: Array.isArray(r.reasons) && r.reasons.length ? r.reasons : DEFAULT_REASONS,
-      option: r.option || "NA",
-      reason: r.reason || "None selected",
-      remarks: r.remarks || "",
-    }));
-  }
+function parseScoringOptions(raw) {
+  const str = String(raw || "Yes:100, No:0, NA:na");
+  return str
+    .split(",")
+    .map((part) => {
+      const [labelPart, pctPart] = part.split(":").map((s) => s.trim());
+      if (!labelPart) return null;
+      const isNa = String(pctPart || "").toLowerCase() === "na" || labelPart.toUpperCase() === "NA";
+      const pct = isNa ? 0 : Number(pctPart ?? (labelPart.toLowerCase() === "no" || labelPart.toLowerCase() === "fail" ? 0 : 100));
+      return { label: labelPart, pct: Number.isFinite(pct) ? pct : 0, isNa };
+    })
+    .filter(Boolean);
+}
 
-  const configuredSections = Array.isArray(form?.sections) && form.sections.length > 0 ? form.sections : null;
-  if (configuredSections) {
-    return configuredSections.map((r, i) => ({
-      id: r.id || `sec-${i}`,
-      section: r.section || `Section ${String.fromCharCode(67 + Math.min(i, 4))}`,
-      domain: r.domain || "General",
-      parameter: r.parameter || "Standard",
-      question: r.question || r.name || `Question ${i + 1}`,
-      weight: Number(r.weight || 1),
-      auto_fail: Boolean(r.auto_fail),
-      reasons: Array.isArray(r.reasons) && r.reasons.length ? r.reasons : DEFAULT_REASONS,
-      option: "NA",
-      reason: "None selected",
-      remarks: "",
-    }));
+function resolveSections(form) {
+  if (Array.isArray(form?.sections) && form.sections.length > 0 && form.sections[0]?.kind) {
+    return form.sections;
   }
-
+  const secA = {
+    id: "sec-a",
+    title: "Section A — Agent & Client Details",
+    kind: "metadata",
+    fields: [
+      { key: "client_name", label: "Client / Process", type: "text", placeholder: "Any Client / Process" },
+      { key: "Emp Code", label: "Emp Code", type: "text", placeholder: "EMP001" },
+      { key: "CadenceCX Id", label: "CadenceCX ID", type: "text", placeholder: "401908" },
+      { key: "Agentid", label: "Agent ID", type: "text", placeholder: "agent@company.com" },
+      { key: "Agentname", label: "Agent Name", type: "text", placeholder: "Agent Full Name" },
+    ],
+  };
+  const secB = {
+    id: "sec-b",
+    title: "Section B — Interaction & Case Metadata",
+    kind: "metadata",
+    fields: fieldsForForm(form),
+  };
   const criteria = Array.isArray(form?.criteria) ? form.criteria : [];
-  if (criteria.length > 0) {
-    return criteria.map((c, i) => {
-      const legacyOpt = existingAudit?.[`NA${i + 1}`];
-      const legacyReason = existingAudit?.[`Q${i + 1}-Reason`];
-      const legacyRemarks = existingAudit?.[`Q${i + 1}-Remarks`];
-      const customReasons = Array.isArray(c.reasons) && c.reasons.length ? ["None selected", ...c.reasons] : DEFAULT_REASONS;
-      return {
-        id: c.id || `c-${i}`,
-        section: (c.section || "").trim() || `Section ${String.fromCharCode(67 + (i % 3))}`,
-        domain: (c.domain || "").trim() || (c.auto_fail ? "Compliance" : "Quality"),
-        parameter: (c.parameter || "").trim() || c.name || `Criterion ${i + 1}`,
-        question: c.description || c.name || `Question ${i + 1}`,
-        weight: Number(c.weight || 1),
-        auto_fail: Boolean(c.auto_fail),
-        reasons: customReasons,
-        option: legacyOpt || "NA",
-        reason: legacyReason || "None selected",
-        remarks: legacyRemarks || "",
-      };
+  const groups = new Map();
+  criteria.forEach((c, i) => {
+    const secName = (c.section || "").trim() || `Section ${String.fromCharCode(67 + (i % 3))}`;
+    if (!groups.has(secName)) groups.set(secName, []);
+    groups.get(secName).push({
+      id: c.id || `c-${i}`,
+      domain: (c.domain || "").trim() || (c.auto_fail ? "Compliance" : "Quality"),
+      parameter: (c.parameter || "").trim() || c.name || `Criterion ${i + 1}`,
+      question: c.description || c.name || `Question ${i + 1}`,
+      weight: Number(c.weight || 1),
+      auto_fail: Boolean(c.auto_fail),
+      scoring_options: c.scoring_options || "Yes:100, No:0, NA:na",
+      reasons: Array.isArray(c.reasons) ? c.reasons : [],
     });
+  });
+  if (groups.size === 0) {
+    groups.set("Section C", [
+      { id: "default-0", domain: "General", parameter: "Core Check", question: "Evaluation Check 1", weight: 1, auto_fail: false, scoring_options: "Yes:100, No:0, NA:na", reasons: [] },
+    ]);
   }
-
-  return ["Section C", "Section D", "Section E"].map((sec, i) => ({
-    id: `default-${i}`,
-    section: sec,
-    domain: "General",
-    parameter: "Core Check",
-    question: `Evaluation Check ${i + 1}`,
-    weight: 1,
-    auto_fail: false,
-    reasons: DEFAULT_REASONS,
-    option: "NA",
-    reason: "None selected",
-    remarks: "",
+  const scoringSecs = Array.from(groups.entries()).map(([title, questions], i) => ({
+    id: `sec-score-${i}`,
+    title,
+    kind: "scoring",
+    questions,
   }));
+  return [secA, secB, ...scoringSecs];
+}
+
+function buildInitialAnswers(sections, existingAudit) {
+  const saved = Array.isArray(existingAudit?.section_answers) ? existingAudit.section_answers : [];
+  const savedById = new Map(saved.map((r) => [r.id, r]));
+  const rows = [];
+  let legacyIdx = 0;
+  for (const sec of sections) {
+    if (sec.kind !== "scoring") continue;
+    for (const q of sec.questions || []) {
+      legacyIdx += 1;
+      const prev = savedById.get(q.id);
+      const opts = parseScoringOptions(q.scoring_options);
+      const defaultOpt = opts.find((o) => o.isNa)?.label || opts[0]?.label || "NA";
+      const customReasons = Array.isArray(q.reasons) && q.reasons.length ? ["None selected", ...q.reasons] : DEFAULT_REASONS;
+      rows.push({
+        id: q.id,
+        section: sec.title,
+        domain: q.domain || "General",
+        parameter: q.parameter || "Standard",
+        question: q.question || "Question",
+        weight: Number(q.weight || 1),
+        auto_fail: Boolean(q.auto_fail),
+        scoring_options: q.scoring_options || "Yes:100, No:0, NA:na",
+        parsedOptions: opts,
+        reasons: customReasons,
+        option: prev?.option ?? existingAudit?.[`NA${legacyIdx}`] ?? defaultOpt,
+        reason: prev?.reason ?? existingAudit?.[`Q${legacyIdx}-Reason`] ?? "None selected",
+        remarks: prev?.remarks ?? existingAudit?.[`Q${legacyIdx}-Remarks`] ?? "",
+      });
+    }
+  }
+  return rows;
 }
 
 function SectionBox({ title, defaultOpen = true, children }) {
@@ -191,43 +217,54 @@ export default function GenericAuditFormModal({
     [forms, selectedFormId],
   );
 
+  const sections = useMemo(() => resolveSections(activeForm), [activeForm]);
+
   useEffect(() => {
     api.get("/people").then((r) => setPeople(Array.isArray(r.data) ? r.data : [])).catch(() => {});
   }, [api]);
 
-  const [sectionA, setSectionA] = useState({
-    empCode: existingAudit?.["Emp Code"] || "",
-    cadenceId: existingAudit?.["CadenceCX Id"] || existingAudit?.["cadencecx_id"] || "",
-    agentId: existingAudit?.["Agentid"] || "",
-    agentName: existingAudit?.["Agentname"] || "",
-    clientName: existingAudit?.["client_name"] || activeForm?.client_name || "",
-  });
-
-  const sectionBFields = useMemo(() => fieldsForForm(activeForm), [activeForm]);
-
-  const [sectionB, setSectionB] = useState(() => {
-    const init = {};
+  const [metaValues, setMetaValues] = useState(() => {
+    const init = {
+      client_name: existingAudit?.["client_name"] || activeForm?.client_name || "",
+      "Emp Code": existingAudit?.["Emp Code"] || "",
+      "CadenceCX Id": existingAudit?.["CadenceCX Id"] || existingAudit?.["cadencecx_id"] || "",
+      Agentid: existingAudit?.["Agentid"] || "",
+      Agentname: existingAudit?.["Agentname"] || "",
+    };
     const savedB = existingAudit?.section_b || {};
-    fieldsForForm(activeForm).forEach((f) => {
-      init[f.key] = savedB[f.key] ?? existingAudit?.[f.key] ?? (f.type === "select" && f.options?.[0] ? f.options[0] : "");
-    });
+    for (const sec of sections) {
+      if (sec.kind !== "metadata") continue;
+      for (const fld of sec.fields || []) {
+        if (init[fld.key] !== undefined && init[fld.key] !== "") continue;
+        init[fld.key] =
+          savedB[fld.key] ??
+          existingAudit?.[fld.key] ??
+          (fld.type === "checkbox" ? false : fld.type === "select" && fld.options?.[0] ? fld.options[0] : "");
+      }
+    }
     return init;
   });
 
-  const [rows, setRows] = useState(() => buildInitialRows(activeForm, existingAudit));
+  const [rows, setRows] = useState(() => buildInitialAnswers(sections, existingAudit));
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!existingAudit) {
-      setRows(buildInitialRows(activeForm, null));
-      setSectionA((prev) => ({ ...prev, clientName: activeForm?.client_name || prev.clientName }));
-      const nextB = {};
-      fieldsForForm(activeForm).forEach((f) => {
-        nextB[f.key] = f.type === "select" && f.options?.[0] ? f.options[0] : "";
+      setRows(buildInitialAnswers(sections, null));
+      setMetaValues((prev) => {
+        const next = { ...prev, client_name: activeForm?.client_name || prev.client_name || "" };
+        for (const sec of sections) {
+          if (sec.kind !== "metadata") continue;
+          for (const fld of sec.fields || []) {
+            if (next[fld.key] === undefined) {
+              next[fld.key] = fld.type === "checkbox" ? false : fld.type === "select" && fld.options?.[0] ? fld.options[0] : "";
+            }
+          }
+        }
+        return next;
       });
-      setSectionB(nextB);
     }
-  }, [activeForm, existingAudit]);
+  }, [activeForm, sections, existingAudit]);
 
   const metrics = useMemo(() => {
     let scorable = 0;
@@ -239,18 +276,17 @@ export default function GenericAuditFormModal({
       const dom = r.domain || "General";
       if (!domainMap.has(dom)) domainMap.set(dom, { scorable: 0, scoring: 0 });
       const d = domainMap.get(dom);
-      if (r.option === "Yes") {
+      const matched = (r.parsedOptions || []).find((o) => o.label === r.option);
+      if (matched && !matched.isNa) {
+        const earned = (w * matched.pct) / 100;
         scorable += w;
-        scoring += w;
+        scoring += earned;
         d.scorable += w;
-        d.scoring += w;
-      } else if (r.option === "No") {
-        scorable += w;
-        d.scorable += w;
-        if (r.auto_fail) fatalCount += 1;
+        d.scoring += earned;
+        if (r.auto_fail && matched.pct === 0) fatalCount += 1;
       }
     }
-    const ztpYes = String(sectionB["Ztp"] || "").toLowerCase() === "yes";
+    const ztpYes = String(metaValues["Ztp"] || "").toLowerCase() === "yes";
     const rawPct = scorable > 0 ? (scoring / scorable) * 100 : 0;
     const auditScore = fatalCount > 0 || ztpYes ? 0 : Number(rawPct.toFixed(2));
     const domainBreakdown = Array.from(domainMap.entries()).map(([domain, val]) => ({
@@ -267,34 +303,33 @@ export default function GenericAuditFormModal({
       ztpYes,
       domainBreakdown,
     };
-  }, [rows, sectionB]);
+  }, [rows, metaValues]);
 
-  const groupedSections = useMemo(() => {
-    const groups = new Map();
-    rows.forEach((r, idx) => {
-      const sec = r.section || "Section C";
-      if (!groups.has(sec)) groups.set(sec, []);
-      groups.get(sec).push({ ...r, _idx: idx });
-    });
-    return Array.from(groups.entries());
-  }, [rows]);
-
-  const updateRow = (idx, patch) => {
-    setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  const updateRow = (id, patch) => {
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   };
 
   const handleSelectAgent = (userId) => {
     const person = people.find((p) => p.user_id === userId);
     if (!person) return;
-    setSectionA((prev) => ({
+    setMetaValues((prev) => ({
       ...prev,
-      agentId: person.email || person.user_id || prev.agentId,
-      agentName: person.name || prev.agentName,
-      empCode: person.emp_code || prev.empCode,
+      Agentid: person.email || person.user_id || prev.Agentid,
+      Agentname: person.name || prev.Agentname,
+      "Emp Code": person.emp_code || prev["Emp Code"],
     }));
   };
 
   const handleSave = async () => {
+    for (const sec of sections) {
+      if (sec.kind !== "metadata") continue;
+      for (const fld of sec.fields || []) {
+        if (fld.required && !String(metaValues[fld.key] ?? "").trim()) {
+          toast.error(`Please fill required field: ${fld.label}`);
+          return;
+        }
+      }
+    }
     setSaving(true);
     try {
       const formId = activeForm?.form_id || activeForm?.id || selectedFormId || "GENERIC_FORM";
@@ -302,19 +337,15 @@ export default function GenericAuditFormModal({
       const payload = {
         "Form Id": formId,
         process_name: processName,
-        client_name: sectionA.clientName || activeForm?.client_name || "",
+        client_name: metaValues.client_name || activeForm?.client_name || "",
         "Audit Score": String(metrics.auditScore),
         "Scorable Value": String(metrics.scorable),
         "Scoring Value": String(metrics.scoring),
         "Fatal Count": String(metrics.fatalCount),
         "Fatal Status": metrics.fatalCount > 0 || metrics.ztpYes ? "Yes" : "No",
-        "Emp Code": sectionA.empCode,
-        "CadenceCX Id": sectionA.cadenceId,
-        Agentid: sectionA.agentId,
-        Agentname: sectionA.agentName,
-        ...sectionB,
-        section_b: sectionB,
-        section_answers: rows,
+        ...metaValues,
+        section_b: metaValues,
+        section_answers: rows.map(({ parsedOptions: _p, ...rest }) => rest),
         domain_scores: metrics.domainBreakdown,
       };
       rows.slice(0, 3).forEach((r, i) => {
@@ -416,170 +447,143 @@ export default function GenericAuditFormModal({
             </div>
           </SectionBox>
 
-          {/* SECTION A */}
-          <SectionBox title="Section A — Agent & Client Details">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              {people.length > 0 && (
-                <div className="grid grid-cols-3 items-center gap-2 md:col-span-2 print:hidden">
-                  <span className="font-semibold text-slate-700">Lookup Agent</span>
-                  <Select onValueChange={handleSelectAgent}>
-                    <SelectTrigger className="col-span-2 h-8 text-xs bg-white">
-                      <SelectValue placeholder="Select agent from Users / AD directory (optional)" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {people.map((p) => (
-                        <SelectItem key={p.user_id} value={p.user_id}>
-                          {p.name} ({p.email || p.user_id})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-              <div className="grid grid-cols-3 items-center gap-2">
-                <span className="font-semibold text-slate-700">Client / Process</span>
-                <Input
-                  className="col-span-2 h-8 text-xs"
-                  placeholder="Any Client / Process"
-                  value={sectionA.clientName}
-                  onChange={(e) => setSectionA({ ...sectionA, clientName: e.target.value })}
-                />
-              </div>
-              <div className="grid grid-cols-3 items-center gap-2">
-                <span className="font-semibold text-slate-700">Emp Code</span>
-                <Input
-                  className="col-span-2 h-8 text-xs"
-                  placeholder="EMP001"
-                  value={sectionA.empCode}
-                  onChange={(e) => setSectionA({ ...sectionA, empCode: e.target.value })}
-                />
-              </div>
-              <div className="grid grid-cols-3 items-center gap-2">
-                <span className="font-semibold text-slate-700">CadenceCX ID</span>
-                <Input
-                  className="col-span-2 h-8 text-xs font-mono"
-                  placeholder="401908"
-                  value={sectionA.cadenceId}
-                  onChange={(e) => setSectionA({ ...sectionA, cadenceId: e.target.value })}
-                />
-              </div>
-              <div className="grid grid-cols-3 items-center gap-2">
-                <span className="font-semibold text-slate-700">Agent ID</span>
-                <Input
-                  className="col-span-2 h-8 text-xs"
-                  placeholder="agent@company.com"
-                  value={sectionA.agentId}
-                  onChange={(e) => setSectionA({ ...sectionA, agentId: e.target.value })}
-                />
-              </div>
-              <div className="grid grid-cols-3 items-center gap-2">
-                <span className="font-semibold text-slate-700">Agent Name</span>
-                <Input
-                  className="col-span-2 h-8 text-xs"
-                  placeholder="Agent Full Name"
-                  value={sectionA.agentName}
-                  onChange={(e) => setSectionA({ ...sectionA, agentName: e.target.value })}
-                />
-              </div>
-            </div>
-          </SectionBox>
-
-          {/* SECTION B */}
-          <SectionBox title="Section B — Interaction & Case Metadata">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-              {sectionBFields.map((field) => (
-                <div key={field.key} className="grid grid-cols-3 items-center gap-2">
-                  <span className="font-semibold text-slate-700 break-words">{field.label}</span>
-                  {field.type === "select" && Array.isArray(field.options) ? (
-                    <Select
-                      value={sectionB[field.key] || field.options[0]}
-                      onValueChange={(v) => setSectionB((prev) => ({ ...prev, [field.key]: v }))}
-                    >
-                      <SelectTrigger className="col-span-2 h-8 text-xs bg-white">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {field.options.map((opt) => (
-                          <SelectItem key={opt} value={opt}>{opt}</SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <Input
-                      className="col-span-2 h-8 text-xs"
-                      placeholder={field.placeholder || ""}
-                      value={sectionB[field.key] || ""}
-                      onChange={(e) => setSectionB((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                    />
+          {/* DYNAMIC SECTIONS */}
+          {sections.map((sec, sIdx) =>
+            sec.kind === "metadata" ? (
+              <SectionBox key={sec.id || sIdx} title={sec.title}>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                  {sIdx === 0 && people.length > 0 && (
+                    <div className="grid grid-cols-3 items-center gap-2 md:col-span-2 print:hidden">
+                      <span className="font-semibold text-slate-700">Lookup Agent</span>
+                      <Select onValueChange={handleSelectAgent}>
+                        <SelectTrigger className="col-span-2 h-8 text-xs bg-white">
+                          <SelectValue placeholder="Select agent from Users / AD directory (optional)" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {people.map((p) => (
+                            <SelectItem key={p.user_id} value={p.user_id}>
+                              {p.name} ({p.email || p.user_id})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
                   )}
-                </div>
-              ))}
-            </div>
-          </SectionBox>
-
-          {/* SECTIONS C, D, E ... */}
-          {groupedSections.map(([sectionName, sectionRows]) => (
-            <SectionBox key={sectionName} title={sectionName}>
-              <div className="overflow-x-auto border border-slate-200 rounded-md">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
-                    <tr>
-                      <th className="py-2 px-3">Domain</th>
-                      <th className="py-2 px-3">Parameter</th>
-                      <th className="py-2 px-3">Questions</th>
-                      <th className="py-2 px-3 w-28">Options</th>
-                      <th className="py-2 px-3 w-40">Reason</th>
-                      <th className="py-2 px-3 w-44">Remarks</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200 bg-white">
-                    {sectionRows.map((r) => (
-                      <tr key={r.id}>
-                        <td className="py-2 px-3 font-medium text-slate-700">{r.domain}</td>
-                        <td className="py-2 px-3 text-slate-700">
-                          {r.parameter}
-                          {r.auto_fail && <span className="ml-1.5 text-[10px] font-bold text-red-600">(FATAL)</span>}
-                        </td>
-                        <td className="py-2 px-3 text-slate-600">{r.question}</td>
-                        <td className="py-2 px-3">
-                          <Select value={r.option} onValueChange={(v) => updateRow(r._idx, { option: v })}>
-                            <SelectTrigger className="h-7 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="Yes">Yes</SelectItem>
-                              <SelectItem value="No">No</SelectItem>
-                              <SelectItem value="NA">NA</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </td>
-                        <td className="py-2 px-3">
-                          <Select value={r.reason} onValueChange={(v) => updateRow(r._idx, { reason: v })}>
-                            <SelectTrigger className="h-7 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {(r.reasons || DEFAULT_REASONS).map((opt) => (
-                                <SelectItem key={opt} value={opt}>{opt}</SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </td>
-                        <td className="py-2 px-3">
-                          <Input
-                            className="h-7 text-xs"
-                            placeholder="Remarks..."
-                            value={r.remarks}
-                            onChange={(e) => updateRow(r._idx, { remarks: e.target.value })}
+                  {(sec.fields || []).map((field) => (
+                    <div key={field.key} className="grid grid-cols-3 items-center gap-2">
+                      <span className="font-semibold text-slate-700 break-words">
+                        {field.label}
+                        {field.required && <span className="text-red-500 ml-0.5">*</span>}
+                      </span>
+                      {field.type === "select" && Array.isArray(field.options) && field.options.length > 0 ? (
+                        <Select
+                          value={String(metaValues[field.key] || field.options[0])}
+                          onValueChange={(v) => setMetaValues((prev) => ({ ...prev, [field.key]: v }))}
+                        >
+                          <SelectTrigger className="col-span-2 h-8 text-xs bg-white">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {field.options.map((opt) => (
+                              <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : field.type === "textarea" ? (
+                        <textarea
+                          rows={2}
+                          className="col-span-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#1B3F94]"
+                          placeholder={field.placeholder || ""}
+                          value={String(metaValues[field.key] ?? "")}
+                          onChange={(e) => setMetaValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                        />
+                      ) : field.type === "checkbox" ? (
+                        <div className="col-span-2 flex items-center">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(metaValues[field.key])}
+                            onChange={(e) => setMetaValues((prev) => ({ ...prev, [field.key]: e.target.checked }))}
+                            className="h-4 w-4 rounded border-slate-300"
                           />
-                        </td>
+                        </div>
+                      ) : (
+                        <Input
+                          type={["number", "date", "time"].includes(field.type) ? field.type : "text"}
+                          className="col-span-2 h-8 text-xs"
+                          placeholder={field.placeholder || ""}
+                          value={String(metaValues[field.key] ?? "")}
+                          onChange={(e) => setMetaValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </SectionBox>
+            ) : (
+              <SectionBox key={sec.id || sIdx} title={sec.title}>
+                <div className="overflow-x-auto border border-slate-200 rounded-md">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-3">Domain</th>
+                        <th className="py-2 px-3">Parameter</th>
+                        <th className="py-2 px-3">Questions</th>
+                        <th className="py-2 px-3 w-28">Options</th>
+                        <th className="py-2 px-3 w-40">Reason</th>
+                        <th className="py-2 px-3 w-44">Remarks</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </SectionBox>
-          ))}
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 bg-white">
+                      {rows
+                        .filter((r) => r.section === sec.title)
+                        .map((r) => (
+                          <tr key={r.id}>
+                            <td className="py-2 px-3 font-medium text-slate-700">{r.domain}</td>
+                            <td className="py-2 px-3 text-slate-700">
+                              {r.parameter}
+                              {r.auto_fail && <span className="ml-1.5 text-[10px] font-bold text-red-600">(FATAL)</span>}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600">{r.question}</td>
+                            <td className="py-2 px-3">
+                              <Select value={r.option} onValueChange={(v) => updateRow(r.id, { option: v })}>
+                                <SelectTrigger className="h-7 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {(r.parsedOptions || []).map((opt) => (
+                                    <SelectItem key={opt.label} value={opt.label}>{opt.label}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </td>
+                            <td className="py-2 px-3">
+                              <Select value={r.reason} onValueChange={(v) => updateRow(r.id, { reason: v })}>
+                                <SelectTrigger className="h-7 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {(r.reasons || DEFAULT_REASONS).map((opt) => (
+                                    <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </td>
+                            <td className="py-2 px-3">
+                              <Input
+                                className="h-7 text-xs"
+                                placeholder="Remarks..."
+                                value={r.remarks}
+                                onChange={(e) => updateRow(r.id, { remarks: e.target.value })}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </SectionBox>
+            ),
+          )}
         </div>
 
         <div className="flex justify-end gap-2 pt-4 border-t border-slate-200 mt-4 print:hidden">

@@ -251,6 +251,13 @@ pub const QA: [&str; 5] = [
     "qa_auditor",
 ];
 pub const ADMIN_ROLES: [&str; 4] = ["super_admin", "org_admin", "admin", "client_admin"];
+pub const FORM_ADMINS: [&str; 5] = [
+    "super_admin",
+    "org_admin",
+    "admin",
+    "client_admin",
+    "qa_manager",
+];
 pub const CHANNELS: [&str; 5] = ["voice", "email", "chat", "whatsapp", "in_store"];
 pub const LDAP_ISSUER: &str = "cadence-ldap";
 

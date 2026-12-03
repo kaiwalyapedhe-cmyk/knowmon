@@ -429,6 +429,8 @@ pub struct Staff(pub Document);
 #[derive(Debug, Clone)]
 pub struct Qa(pub Document);
 #[derive(Debug, Clone)]
+pub struct FormAdmin(pub Document);
+#[derive(Debug, Clone)]
 pub struct Admin(pub Document);
 
 #[async_trait]
@@ -465,6 +467,19 @@ impl FromRequestParts<AppState> for Qa {
         let m = current_member(state, &parts.headers).await?;
         ensure_role(&m, &QA)?;
         Ok(Qa(m))
+    }
+}
+
+#[async_trait]
+impl FromRequestParts<AppState> for FormAdmin {
+    type Rejection = AppError;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let m = current_member(state, &parts.headers).await?;
+        ensure_role(&m, &FORM_ADMINS)?;
+        Ok(FormAdmin(m))
     }
 }
 

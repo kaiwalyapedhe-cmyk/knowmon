@@ -1,7 +1,7 @@
 //! QA forms (+ rubric versioning) and the QA Operations engine: sampling policies,
 //! reviewer assignments, coverage and SLA reporting, score audit trail.
 
-use crate::auth::{Qa, Staff};
+use crate::auth::{FormAdmin, Qa, Staff};
 use crate::db::{self, Query as DbQuery};
 use crate::error::{ApiResult, AppError};
 use crate::models::*;
@@ -93,6 +93,22 @@ fn form_changed(old: &Document, body: &FormIn) -> bool {
     if doc_str(old, "name") != body.name
         || doc_str(old, "description") != body.description
         || doc_str(old, "channel") != body.channel
+        || body
+            .process_name
+            .as_deref()
+            .is_some_and(|p| p != doc_str(old, "process_name"))
+        || body
+            .client_name
+            .as_deref()
+            .is_some_and(|c| c != doc_str(old, "client_name"))
+        || body
+            .section_b_fields
+            .as_ref()
+            .is_some_and(|sb| sb != &doc_array(old, "section_b_fields"))
+        || body
+            .sections
+            .as_ref()
+            .is_some_and(|s| s != &doc_array(old, "sections"))
     {
         return true;
     }
@@ -149,6 +165,10 @@ pub async fn snapshot_form(
         "name": doc_str(form, "name"),
         "description": doc_str(form, "description"),
         "channel": doc_str(form, "channel"),
+        "process_name": doc_str(form, "process_name"),
+        "client_name": doc_str(form, "client_name"),
+        "section_b_fields": doc_array(form, "section_b_fields"),
+        "sections": doc_array(form, "sections"),
         "criteria": criteria,
         "change_note": change_note,
         "created_by": doc_str(member, "user_id"),
@@ -176,11 +196,12 @@ async fn list_forms(State(st): State<AppState>) -> ApiResult<Json<Vec<Document>>
 
 async fn create_form(
     State(st): State<AppState>,
-    Qa(m): Qa,
+    FormAdmin(m): FormAdmin,
     Json(body): Json<FormIn>,
 ) -> ApiResult<Json<Document>> {
-    if body.criteria.is_empty() {
-        return Err(AppError::bad("Add at least one criterion"));
+    let has_sections = body.sections.as_ref().is_some_and(|s| !s.is_empty());
+    if body.criteria.is_empty() && !has_sections {
+        return Err(AppError::bad("Add at least one criterion or section"));
     }
     let fid = body
         .form_id
@@ -212,13 +233,14 @@ async fn create_form(
 
 async fn update_form(
     State(st): State<AppState>,
-    Qa(m): Qa,
+    FormAdmin(m): FormAdmin,
     Path(form_id): Path<String>,
     Json(body): Json<FormIn>,
 ) -> ApiResult<Json<Document>> {
     let current = db::get_or_404(&st.db, "qa_forms", as_doc(json!( { "id": &form_id }))).await?;
-    if body.criteria.is_empty() {
-        return Err(AppError::bad("Add at least one criterion"));
+    let has_sections = body.sections.as_ref().is_some_and(|s| !s.is_empty());
+    if body.criteria.is_empty() && !has_sections {
+        return Err(AppError::bad("Add at least one criterion or section"));
     }
     let mut version = doc_i64(&current, "version").max(1);
     if form_changed(&current, &body) {
@@ -259,7 +281,7 @@ async fn update_form(
 
 async fn delete_form(
     State(st): State<AppState>,
-    Qa(_m): Qa,
+    FormAdmin(_m): FormAdmin,
     Path(form_id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     if db::delete_one(&st.db, "qa_forms", as_doc(json!( { "id": &form_id }))).await? == 0 {
@@ -303,7 +325,7 @@ async fn get_form_version(
 
 async fn restore_form_version(
     State(st): State<AppState>,
-    Qa(m): Qa,
+    FormAdmin(m): FormAdmin,
     Path((form_id, vid)): Path<(String, String)>,
 ) -> ApiResult<Json<Document>> {
     let version = db::find_one(
@@ -332,6 +354,10 @@ async fn restore_form_version(
             "name": version.get("name").cloned().unwrap_or(Value::Null),
             "description": version.get("description").cloned().unwrap_or(Value::Null),
             "channel": version.get("channel").cloned().unwrap_or(Value::Null),
+            "process_name": version.get("process_name").cloned().unwrap_or(Value::Null),
+            "client_name": version.get("client_name").cloned().unwrap_or(Value::Null),
+            "section_b_fields": version.get("section_b_fields").cloned().unwrap_or(Value::Array(vec![])),
+            "sections": version.get("sections").cloned().unwrap_or(Value::Array(vec![])),
             "criteria": version.get("criteria").cloned().unwrap_or(Value::Array(vec![])),
             "version": next,
             "updated_at": now(),
