@@ -93,6 +93,14 @@ pub struct Criterion {
     pub kind: String,
     #[serde(default)]
     pub auto_fail: bool,
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub parameter: String,
+    #[serde(default)]
+    pub reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

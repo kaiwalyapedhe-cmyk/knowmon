@@ -540,7 +540,7 @@ export default function TransmonAuditReport() {
         </div>
       </div>
 
-      {/* 3. DETAIL VIEW MODAL (ALL 74 TRANSMON FIELDS) */}
+      {/* 3. DETAIL VIEW MODAL (ALL 74 CADENCECX AUDIT FIELDS) */}
       {selectedAudit && (
         <Dialog open onOpenChange={() => setSelectedAudit(null)}>
           <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl">

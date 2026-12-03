@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Loader2, Save } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, Printer, Save } from "lucide-react";
 import { toast } from "sonner";
 import { useApi, errMsg } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -78,7 +78,7 @@ export function fieldsForForm(form) {
   return DEFAULT_SECTION_B_FIELDS;
 }
 
-const REASON_OPTIONS = ["None selected", "SOP Gap", "Process Error", "Communication Gap", "Compliance Breach", "Tool / System Issue", "Other"];
+const DEFAULT_REASONS = ["None selected", "SOP Gap", "Process Error", "Communication Gap", "Compliance Breach", "Tool / System Issue", "Other"];
 
 function buildInitialRows(form, existingAudit) {
   const savedAnswers = Array.isArray(existingAudit?.section_answers) ? existingAudit.section_answers : [];
@@ -91,6 +91,7 @@ function buildInitialRows(form, existingAudit) {
       question: r.question || `Question ${i + 1}`,
       weight: Number(r.weight || 1),
       auto_fail: Boolean(r.auto_fail),
+      reasons: Array.isArray(r.reasons) && r.reasons.length ? r.reasons : DEFAULT_REASONS,
       option: r.option || "NA",
       reason: r.reason || "None selected",
       remarks: r.remarks || "",
@@ -107,6 +108,7 @@ function buildInitialRows(form, existingAudit) {
       question: r.question || r.name || `Question ${i + 1}`,
       weight: Number(r.weight || 1),
       auto_fail: Boolean(r.auto_fail),
+      reasons: Array.isArray(r.reasons) && r.reasons.length ? r.reasons : DEFAULT_REASONS,
       option: "NA",
       reason: "None selected",
       remarks: "",
@@ -119,14 +121,16 @@ function buildInitialRows(form, existingAudit) {
       const legacyOpt = existingAudit?.[`NA${i + 1}`];
       const legacyReason = existingAudit?.[`Q${i + 1}-Reason`];
       const legacyRemarks = existingAudit?.[`Q${i + 1}-Remarks`];
+      const customReasons = Array.isArray(c.reasons) && c.reasons.length ? ["None selected", ...c.reasons] : DEFAULT_REASONS;
       return {
         id: c.id || `c-${i}`,
-        section: c.section || `Section ${String.fromCharCode(67 + (i % 3))}`,
-        domain: c.domain || (c.auto_fail ? "Compliance" : "Quality"),
-        parameter: c.parameter || c.name || `Criterion ${i + 1}`,
+        section: (c.section || "").trim() || `Section ${String.fromCharCode(67 + (i % 3))}`,
+        domain: (c.domain || "").trim() || (c.auto_fail ? "Compliance" : "Quality"),
+        parameter: (c.parameter || "").trim() || c.name || `Criterion ${i + 1}`,
         question: c.description || c.name || `Question ${i + 1}`,
         weight: Number(c.weight || 1),
         auto_fail: Boolean(c.auto_fail),
+        reasons: customReasons,
         option: legacyOpt || "NA",
         reason: legacyReason || "None selected",
         remarks: legacyRemarks || "",
@@ -142,6 +146,7 @@ function buildInitialRows(form, existingAudit) {
     question: `Evaluation Check ${i + 1}`,
     weight: 1,
     auto_fail: false,
+    reasons: DEFAULT_REASONS,
     option: "NA",
     reason: "None selected",
     remarks: "",
@@ -174,6 +179,7 @@ export default function GenericAuditFormModal({
   onSaved,
 }) {
   const api = useApi();
+  const [people, setPeople] = useState([]);
   const [selectedFormId, setSelectedFormId] = useState(
     existingAudit?.["Form Id"] || initialFormId || forms[0]?.id || "GENERIC_FORM",
   );
@@ -185,9 +191,13 @@ export default function GenericAuditFormModal({
     [forms, selectedFormId],
   );
 
+  useEffect(() => {
+    api.get("/people").then((r) => setPeople(Array.isArray(r.data) ? r.data : [])).catch(() => {});
+  }, [api]);
+
   const [sectionA, setSectionA] = useState({
     empCode: existingAudit?.["Emp Code"] || "",
-    cadenceId: existingAudit?.["CadenceCX Id"] || existingAudit?.["Transmon Id"] || "",
+    cadenceId: existingAudit?.["CadenceCX Id"] || existingAudit?.["cadencecx_id"] || "",
     agentId: existingAudit?.["Agentid"] || "",
     agentName: existingAudit?.["Agentname"] || "",
     clientName: existingAudit?.["client_name"] || activeForm?.client_name || "",
@@ -223,25 +233,39 @@ export default function GenericAuditFormModal({
     let scorable = 0;
     let scoring = 0;
     let fatalCount = 0;
+    const domainMap = new Map();
     for (const r of rows) {
       const w = Number(r.weight || 1);
+      const dom = r.domain || "General";
+      if (!domainMap.has(dom)) domainMap.set(dom, { scorable: 0, scoring: 0 });
+      const d = domainMap.get(dom);
       if (r.option === "Yes") {
         scorable += w;
         scoring += w;
+        d.scorable += w;
+        d.scoring += w;
       } else if (r.option === "No") {
         scorable += w;
+        d.scorable += w;
         if (r.auto_fail) fatalCount += 1;
       }
     }
     const ztpYes = String(sectionB["Ztp"] || "").toLowerCase() === "yes";
     const rawPct = scorable > 0 ? (scoring / scorable) * 100 : 0;
     const auditScore = fatalCount > 0 || ztpYes ? 0 : Number(rawPct.toFixed(2));
+    const domainBreakdown = Array.from(domainMap.entries()).map(([domain, val]) => ({
+      domain,
+      scorable: Number(val.scorable.toFixed(2)),
+      scoring: Number(val.scoring.toFixed(2)),
+      pct: val.scorable > 0 ? Number(((val.scoring / val.scorable) * 100).toFixed(2)) : 0,
+    }));
     return {
       scorable: Number(scorable.toFixed(2)),
       scoring: Number(scoring.toFixed(2)),
       auditScore,
       fatalCount,
       ztpYes,
+      domainBreakdown,
     };
   }, [rows, sectionB]);
 
@@ -257,6 +281,17 @@ export default function GenericAuditFormModal({
 
   const updateRow = (idx, patch) => {
     setRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+  };
+
+  const handleSelectAgent = (userId) => {
+    const person = people.find((p) => p.user_id === userId);
+    if (!person) return;
+    setSectionA((prev) => ({
+      ...prev,
+      agentId: person.email || person.user_id || prev.agentId,
+      agentName: person.name || prev.agentName,
+      empCode: person.emp_code || prev.empCode,
+    }));
   };
 
   const handleSave = async () => {
@@ -280,6 +315,7 @@ export default function GenericAuditFormModal({
         ...sectionB,
         section_b: sectionB,
         section_answers: rows,
+        domain_scores: metrics.domainBreakdown,
       };
       rows.slice(0, 3).forEach((r, i) => {
         payload[`NA${i + 1}`] = r.option;
@@ -289,10 +325,10 @@ export default function GenericAuditFormModal({
 
       if (existingAudit?.["Audit Id"] || existingAudit?.id) {
         const aid = existingAudit["Audit Id"] || existingAudit.id;
-        await api.put(`/qa-ops/transmon/audits/${encodeURIComponent(aid)}`, payload);
+        await api.put(`/qa-ops/audits/${encodeURIComponent(aid)}`, payload);
         toast.success(`Audit ${aid} updated`);
       } else {
-        const res = await api.post("/qa-ops/transmon/audits", payload);
+        const res = await api.post("/qa-ops/audits", payload);
         toast.success(`Audit ${res.data?.["Audit Id"] || res.data?.id} created`);
       }
       if (onSaved) onSaved();
@@ -308,7 +344,7 @@ export default function GenericAuditFormModal({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto bg-slate-50 p-6">
+      <DialogContent className="max-w-5xl max-h-[92vh] overflow-y-auto bg-slate-50 p-6 print:max-h-none print:overflow-visible print:bg-white">
         <DialogHeader className="flex flex-row items-center justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
             <DialogTitle className="text-xl font-extrabold tracking-tight text-slate-900">
@@ -318,7 +354,7 @@ export default function GenericAuditFormModal({
               Generic configurable QA Audit Form usable across any client or process.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 print:hidden">
             {forms.length > 0 && !existingAudit && (
               <Select value={selectedFormId} onValueChange={setSelectedFormId}>
                 <SelectTrigger className="w-56 h-9 bg-white text-xs">
@@ -333,6 +369,9 @@ export default function GenericAuditFormModal({
                 </SelectContent>
               </Select>
             )}
+            <Button variant="outline" size="sm" onClick={() => window.print()} title="Print / Save PDF">
+              <Printer className="h-3.5 w-3.5 mr-1.5" /> Print
+            </Button>
             <Button variant="outline" size="sm" onClick={onClose} className="border-amber-500/60 text-slate-700">
               Back
             </Button>
@@ -342,26 +381,61 @@ export default function GenericAuditFormModal({
         <div className="space-y-4 mt-2">
           {/* AUDIT DETAILS SUMMARY */}
           <SectionBox title="Audit Details">
-            <div className="max-w-md rounded-md border border-slate-200 overflow-hidden text-xs">
-              <div className="bg-slate-100 px-3 py-2 font-bold text-slate-800 border-b border-slate-200">Audit Details</div>
-              <div className="grid grid-cols-2 items-center border-b border-slate-200 px-3 py-1.5">
-                <span className="font-medium text-slate-600">Audit Score:</span>
-                <Input readOnly value={metrics.auditScore.toFixed(2)} className="h-7 bg-slate-50 font-mono font-bold text-right" />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <div className="rounded-md border border-slate-200 overflow-hidden text-xs">
+                <div className="bg-slate-100 px-3 py-2 font-bold text-slate-800 border-b border-slate-200">Audit Details</div>
+                <div className="grid grid-cols-2 items-center border-b border-slate-200 px-3 py-1.5">
+                  <span className="font-medium text-slate-600">Audit Score:</span>
+                  <Input readOnly value={metrics.auditScore.toFixed(2)} className="h-7 bg-slate-50 font-mono font-bold text-right" />
+                </div>
+                <div className="grid grid-cols-2 items-center border-b border-slate-200 px-3 py-1.5">
+                  <span className="font-medium text-slate-600">Scorable Value:</span>
+                  <Input readOnly value={metrics.scorable.toFixed(2)} className="h-7 bg-slate-50 font-mono text-right" />
+                </div>
+                <div className="grid grid-cols-2 items-center px-3 py-1.5">
+                  <span className="font-medium text-slate-600">Scoring Value:</span>
+                  <Input readOnly value={metrics.scoring.toFixed(2)} className="h-7 bg-slate-50 font-mono text-right" />
+                </div>
               </div>
-              <div className="grid grid-cols-2 items-center border-b border-slate-200 px-3 py-1.5">
-                <span className="font-medium text-slate-600">Scorable Value:</span>
-                <Input readOnly value={metrics.scorable.toFixed(2)} className="h-7 bg-slate-50 font-mono text-right" />
-              </div>
-              <div className="grid grid-cols-2 items-center px-3 py-1.5">
-                <span className="font-medium text-slate-600">Scoring Value:</span>
-                <Input readOnly value={metrics.scoring.toFixed(2)} className="h-7 bg-slate-50 font-mono text-right" />
-              </div>
+
+              {metrics.domainBreakdown.length > 0 && (
+                <div className="rounded-md border border-slate-200 overflow-hidden text-xs">
+                  <div className="bg-slate-100 px-3 py-2 font-bold text-slate-800 border-b border-slate-200">Domain-wise Breakdown</div>
+                  <div className="divide-y divide-slate-200 bg-white">
+                    {metrics.domainBreakdown.map((d) => (
+                      <div key={d.domain} className="flex items-center justify-between px-3 py-1.5">
+                        <span className="font-medium text-slate-700">{d.domain}</span>
+                        <span className="font-mono text-slate-600">
+                          {d.scoring}/{d.scorable} (<strong>{d.pct.toFixed(1)}%</strong>)
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </SectionBox>
 
           {/* SECTION A */}
           <SectionBox title="Section A — Agent & Client Details">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {people.length > 0 && (
+                <div className="grid grid-cols-3 items-center gap-2 md:col-span-2 print:hidden">
+                  <span className="font-semibold text-slate-700">Lookup Agent</span>
+                  <Select onValueChange={handleSelectAgent}>
+                    <SelectTrigger className="col-span-2 h-8 text-xs bg-white">
+                      <SelectValue placeholder="Select agent from Users / AD directory (optional)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {people.map((p) => (
+                        <SelectItem key={p.user_id} value={p.user_id}>
+                          {p.name} ({p.email || p.user_id})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <div className="grid grid-cols-3 items-center gap-2">
                 <span className="font-semibold text-slate-700">Client / Process</span>
                 <Input
@@ -485,7 +559,7 @@ export default function GenericAuditFormModal({
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              {REASON_OPTIONS.map((opt) => (
+                              {(r.reasons || DEFAULT_REASONS).map((opt) => (
                                 <SelectItem key={opt} value={opt}>{opt}</SelectItem>
                               ))}
                             </SelectContent>
@@ -508,7 +582,7 @@ export default function GenericAuditFormModal({
           ))}
         </div>
 
-        <div className="flex justify-end gap-2 pt-4 border-t border-slate-200 mt-4">
+        <div className="flex justify-end gap-2 pt-4 border-t border-slate-200 mt-4 print:hidden">
           <Button variant="outline" onClick={onClose} disabled={saving}>Back</Button>
           <Button onClick={handleSave} disabled={saving} className="bg-[#16357F] hover:bg-[#10265c] text-white">
             {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}

@@ -62,6 +62,10 @@ fn criteria_values(criteria: &[Criterion]) -> Vec<Value> {
                 "weight": c.weight,
                 "type": &c.kind,
                 "auto_fail": c.auto_fail,
+                "section": &c.section,
+                "domain": &c.domain,
+                "parameter": &c.parameter,
+                "reasons": &c.reasons,
             })))
         })
         .collect()

@@ -11,7 +11,7 @@ import { useMe } from "@/context/MeContext";
 import { Field, NativeSelect, PageHeader } from "@/components/common";
 import GenericAuditFormModal from "@/components/GenericAuditFormModal";
 
-const blankCrit = () => ({ name: "", description: "", weight: 1, type: "scale", auto_fail: false });
+const blankCrit = () => ({ name: "", description: "", weight: 1, type: "scale", auto_fail: false, section: "Section C", domain: "Quality", parameter: "", reasons: [] });
 const CH = [
   { value: "all", label: "All channels" },
   { value: "voice", label: "Voice" },
@@ -73,6 +73,38 @@ function CriterionRow({ c, i, onChange, onRemove }) {
           <Trash2 className="h-3.5 w-3.5" />
         </Button>
       </div>
+      <Input
+        className="sm:col-span-2 bg-slate-50 border-slate-200 h-8 text-xs"
+        placeholder="Section (e.g. Section C)"
+        value={c.section || ""}
+        onChange={(e) => set("section", e.target.value)}
+      />
+      <Input
+        className="sm:col-span-3 bg-slate-50 border-slate-200 h-8 text-xs"
+        placeholder="Domain (e.g. Compliance)"
+        value={c.domain || ""}
+        onChange={(e) => set("domain", e.target.value)}
+      />
+      <Input
+        className="sm:col-span-3 bg-slate-50 border-slate-200 h-8 text-xs"
+        placeholder="Parameter (optional)"
+        value={c.parameter || ""}
+        onChange={(e) => set("parameter", e.target.value)}
+      />
+      <Input
+        className="sm:col-span-4 bg-slate-50 border-slate-200 h-8 text-xs"
+        placeholder="Custom Reasons (comma-separated, optional)"
+        value={Array.isArray(c.reasons) ? c.reasons.join(", ") : ""}
+        onChange={(e) =>
+          set(
+            "reasons",
+            e.target.value
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+          )
+        }
+      />
     </div>
   );
 }
@@ -302,8 +334,8 @@ function FormEditor({ form, onClose, onSaved }) {
               {f.section_b_fields.map((sb, idx) => (
                 <div key={sb.key || idx} className="grid grid-cols-12 gap-2 items-center">
                   <Input
-                    className="col-span-5 h-8 text-xs"
-                    placeholder="Field Label (e.g. Ticket ID)"
+                    className="col-span-4 h-8 text-xs"
+                    placeholder="Field Label (e.g. Issue Category)"
                     value={sb.label || ""}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -323,15 +355,28 @@ function FormEditor({ form, onClose, onSaved }) {
                     }}
                     options={[
                       { value: "text", label: "Text Input" },
-                      { value: "select", label: "Dropdown (Yes/No/NA)" },
+                      { value: "select", label: "Dropdown" },
                     ]}
-                    className="col-span-5 h-8 text-xs"
+                    className="col-span-3 h-8 text-xs"
+                  />
+                  <Input
+                    className="col-span-4 h-8 text-xs"
+                    disabled={sb.type !== "select"}
+                    placeholder={sb.type === "select" ? "Options: A, B, C" : "—"}
+                    value={Array.isArray(sb.options) ? sb.options.join(", ") : ""}
+                    onChange={(e) => {
+                      const opts = e.target.value.split(",").map((s) => s.trim()).filter(Boolean);
+                      const next = f.section_b_fields.map((x, j) =>
+                        j === idx ? { ...x, options: opts.length ? opts : ["Yes", "No", "NA"] } : x,
+                      );
+                      setF({ ...f, section_b_fields: next });
+                    }}
                   />
                   <Button
                     type="button"
                     size="icon"
                     variant="ghost"
-                    className="col-span-2 h-8 text-slate-400 hover:text-red-500"
+                    className="col-span-1 h-8 text-slate-400 hover:text-red-500"
                     onClick={() =>
                       setF({ ...f, section_b_fields: f.section_b_fields.filter((_, j) => j !== idx) })
                     }
@@ -463,7 +508,7 @@ export default function QAForms() {
       {/* Forms Grid */}
       <div className="grid gap-6 md:grid-cols-2">
         {filteredForms.map((f) => {
-          const isTransmonSM = f.id === "PID0053_001" || f.name === "SM FORM";
+          const isSmForm = f.id === "PID0053_001" || f.name === "SM FORM";
 
           return (
             <div
@@ -479,7 +524,7 @@ export default function QAForms() {
                       <span className="font-mono text-xs font-semibold bg-[#1B3F94]/10 text-[#1B3F94] px-2 py-0.5 rounded border border-[#1B3F94]/20">
                         {f.form_id || f.id}
                       </span>
-                      {isTransmonSM && (
+                      {isSmForm && (
                         <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                           CadenceCX / SM FORM
                         </span>
