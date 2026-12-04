@@ -102,3 +102,4 @@ credentials.json
 .credentials
 !backend/.env.example
 !.env.docker.example
+!.env.example

@@ -1,19 +1,22 @@
 //! Configurable per-IP, per-category sliding-window API rate limiter.
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use axum::Json;
 use serde_json::json;
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 const MAX_TRACKED_KEYS: usize = 20_000;
 const WINDOW: Duration = Duration::from_secs(60);
+/// Upper bound on the `X-Forwarded-For` entries that are inspected.
+const MAX_PROXY_HOPS: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct RateLimits {
@@ -46,13 +49,17 @@ impl RateLimits {
 #[derive(Clone)]
 pub struct RateLimiter {
     limits: RateLimits,
+    trusted_hops: usize,
     buckets: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
 }
 
 impl RateLimiter {
-    pub fn new(limits: RateLimits) -> Self {
+    pub fn new(limits: RateLimits, trusted_hops: usize) -> Self {
+        debug_assert!(limits.auth_per_min > 0, "limits must be positive");
+        debug_assert!(limits.general_per_min > 0, "limits must be positive");
         Self {
             limits,
+            trusted_hops: trusted_hops.min(MAX_PROXY_HOPS),
             buckets: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -61,6 +68,7 @@ impl RateLimiter {
         if path.starts_with("/api/auth/ldap/login") || path.starts_with("/api/auth/refresh") {
             ("auth", self.limits.auth_per_min)
         } else if path.starts_with("/api/qa-ops/transmon/import")
+            || (method == "POST" && path == "/api/qa-ops/audits/attachments")
             || (method == "POST" && path == "/api/interactions")
         {
             ("upload", self.limits.upload_per_min)
@@ -101,16 +109,28 @@ impl RateLimiter {
     }
 }
 
-fn client_ip(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .or_else(|| headers.get("x-real-ip"))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("direct")
-        .to_string()
+/// The address the request really came from.
+///
+/// Every proxy *appends* the peer it saw to `X-Forwarded-For`, so only the last
+/// `trusted_hops` entries were written by our own proxies; anything further left
+/// is supplied by the caller and must never select the bucket.
+fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trusted_hops: usize) -> String {
+    debug_assert!(trusted_hops <= MAX_PROXY_HOPS);
+    let forwarded = trusted_hops.checked_sub(1).and_then(|skip| {
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .rev()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.rsplit(','))
+            .nth(skip)
+            .and_then(|s| s.trim().parse::<IpAddr>().ok())
+    });
+    let ip = forwarded
+        .or(peer)
+        .map_or_else(|| "unknown".to_string(), |ip| ip.to_string());
+    debug_assert!(!ip.is_empty());
+    ip
 }
 
 pub async fn rate_limit_middleware(
@@ -124,7 +144,11 @@ pub async fn rate_limit_middleware(
     }
     let method = req.method().as_str().to_string();
     let (bucket, limit) = limiter.classify(&method, &path);
-    let ip = client_ip(req.headers());
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
+    let ip = client_ip(req.headers(), peer, limiter.trusted_hops);
     let key = format!("{bucket}:{ip}");
 
     match limiter.check(&key, limit).await {
@@ -151,16 +175,35 @@ mod tests {
 
     #[tokio::test]
     async fn rate_limiter_blocks_after_limit() {
-        let limiter = RateLimiter::new(RateLimits {
+        let limits = RateLimits {
             auth_per_min: 2,
             upload_per_min: 5,
             ai_per_min: 5,
             export_search_per_min: 5,
             general_per_min: 10,
-        });
+        };
+        let limiter = RateLimiter::new(limits, 1);
         assert!(limiter.check("auth:1.2.3.4", 2).await.is_ok());
         assert!(limiter.check("auth:1.2.3.4", 2).await.is_ok());
         assert!(limiter.check("auth:1.2.3.4", 2).await.is_err());
         assert!(limiter.check("auth:5.6.7.8", 2).await.is_ok());
+    }
+
+    #[test]
+    fn client_ip_ignores_caller_supplied_forwarded_entries() {
+        let peer = "172.18.0.5".parse::<IpAddr>().ok();
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "6.6.6.6, 203.0.113.9".parse().unwrap());
+        assert_eq!(client_ip(&headers, peer, 1), "203.0.113.9");
+        assert_eq!(client_ip(&headers, peer, 0), "172.18.0.5");
+
+        headers.insert(
+            "x-forwarded-for",
+            "6.6.6.6, 203.0.113.9, 10.0.0.2".parse().unwrap(),
+        );
+        assert_eq!(client_ip(&headers, peer, 2), "203.0.113.9");
+        // Fewer entries than expected: the proxy chain was bypassed, use the socket peer.
+        assert_eq!(client_ip(&headers, peer, 5), "172.18.0.5");
+        assert_eq!(client_ip(&HeaderMap::new(), peer, 1), "172.18.0.5");
     }
 }

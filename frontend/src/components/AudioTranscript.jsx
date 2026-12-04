@@ -37,6 +37,9 @@ export const AudioTranscript = forwardRef(function AudioTranscript({ interaction
   return (
     <div className="card-surface p-6" data-testid="call-playback">
       <div className="label-mono mb-3">{interaction.audio_path ? `Call recording · ${interaction.audio_name}` : "Conversation"}</div>
+      {interaction.audio_error && !interaction.audio_path && (
+        <p className="text-sm text-amber-700" data-testid="audio-not-stored">The recording was not saved, so it can't be played back: {interaction.audio_error}</p>
+      )}
       {interaction.audio_path && (
         src ? <audio ref={audio} src={src} controls className="w-full" onPlay={() => setStarted(true)} onTimeUpdate={(e) => setNow(e.target.currentTime)} data-testid="audio-player" />
           : err ? <p className="text-sm text-red-600">{err}</p> : <div className="flex items-center gap-2 text-sm text-slate-500"><Loader2 className="h-4 w-4 animate-spin" />Loading recording…</div>

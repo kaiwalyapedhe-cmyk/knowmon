@@ -13,6 +13,13 @@ import { Empty, Field, NativeSelect, PageHeader, fmtDate } from "@/components/co
 
 const STATUSES = [{ value: "scheduled", label: "Scheduled" }, { value: "in_progress", label: "In progress" }, { value: "completed", label: "Completed" }];
 const blank = { agent_id: "", agent_name: "", interaction_id: "", scheduled_for: "", focus: "", notes: "", status: "scheduled", action_items: [], article_ids: [], course_ids: [] };
+// Sessions created by other flows may lack the optional lists; never let one break the page.
+const normalizeSession = (s) => ({
+  ...blank, ...s,
+  status: s.status || blank.status,
+  focus: s.focus || s.reason || "Coaching",
+  action_items: s.action_items || [], article_ids: s.article_ids || [], course_ids: s.course_ids || [],
+});
 
 function Picker({ label, items, selected, onToggle, testPrefix }) {
   return (
@@ -86,7 +93,7 @@ function SessionCard({ s, isStaff, onEdit, onReload, titles }) {
     <div className="card-surface p-6" data-testid={`coaching-card-${s.id}`}>
       <div className="flex items-start justify-between gap-4">
         <div>
-          <div className="label-mono mb-1">{s.status.replace("_", " ")} · coach {s.coach_name}</div>
+          <div className="label-mono mb-1">{s.status.replace("_", " ")}{s.coach_name && ` · coach ${s.coach_name}`}</div>
           <h3 className="text-lg font-semibold">{s.agent_name} — {s.focus}</h3>
           {s.scheduled_for && <div className="mt-1 flex items-center gap-1 text-xs text-slate-500"><Calendar className="h-3 w-3" />{fmtDate(s.scheduled_for)}</div>}
         </div>
@@ -116,7 +123,7 @@ export default function Coaching() {
   const [items, setItems] = useState(null);
   const [editing, setEditing] = useState(null);
   const [titles, setTitles] = useState({});
-  const load = useCallback(() => api.get("/coaching").then((r) => setItems(r.data)), [api]);
+  const load = useCallback(() => api.get("/coaching").then((r) => setItems(r.data.map(normalizeSession))), [api]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     Promise.all([api.get("/kb/articles"), api.get("/courses")]).then(([a, c]) => setTitles(Object.fromEntries([...a.data, ...c.data].map((x) => [x.id, x.title]))));

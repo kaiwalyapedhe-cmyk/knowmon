@@ -11,7 +11,7 @@ Knowmon operates as a **SINGLE-ORGANIZATION enterprise application** backed by *
 | Reverse Proxy & SPA | Nginx (`nginx:alpine`) | `frontend` | Serves React production build (`frontend/build`); proxies `/api/*` to `backend:8050`; strict `script-src 'self'` CSP |
 | Backend API | Rust (`cadence-cx-server`, Axum 0.7, SQLx 0.8) | `backend` | Non-root `appuser`, `read_only: true`, global per-IP rate limiter, graceful shutdown |
 | Database | PostgreSQL 16 (`postgres:16-alpine`) | `postgres` | Internal network only; SQLx migrations (`0001`, `0002`) |
-| Object Storage | MinIO (S3-compatible) | `minio` | Internal network only; persistent `minio_data` volume |
+| Object Storage | MinIO (S3-compatible) | `minio` | Internal network only; persistent `minio_data` volume. Holds call recordings and audit attachments (`backend-rs/src/storage.rs`, AWS SigV4); the backend creates the bucket |
 
 ## 3. Legacy Services
 - `backend/` (Python FastAPI) is retained only as legacy reference; all active routes including Transmon/CadenceCX Audit Reports & Auto-Sampling are consolidated in `backend-rs/`.

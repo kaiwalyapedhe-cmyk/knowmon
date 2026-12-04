@@ -1,7 +1,7 @@
 //! QA forms (+ rubric versioning) and the QA Operations engine: sampling policies,
 //! reviewer assignments, coverage and SLA reporting, score audit trail.
 
-use crate::auth::{FormAdmin, Qa, Staff};
+use crate::auth::{FormAdmin, Member, Qa, Staff};
 use crate::db::{self, Query as DbQuery};
 use crate::error::{ApiResult, AppError};
 use crate::models::*;
@@ -181,7 +181,10 @@ pub async fn snapshot_form(
 
 // ---------- QA forms ----------
 
-async fn list_forms(State(st): State<AppState>) -> ApiResult<Json<Vec<Document>>> {
+async fn list_forms(
+    State(st): State<AppState>,
+    Member(_m): Member,
+) -> ApiResult<Json<Vec<Document>>> {
     Ok(Json(
         db::find(
             &st.db,

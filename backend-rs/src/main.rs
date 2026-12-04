@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 mod ai;
+mod audit_score;
 mod auth;
 mod config;
 mod db;
@@ -130,7 +131,8 @@ fn build_app(cfg: Arc<config::Config>, state: state::AppState) -> axum::Router {
     let static_dir = cfg.static_dir.clone();
     let index = static_dir.join("index.html");
     let spa = ServeDir::new(&static_dir).fallback(ServeFile::new(&index));
-    let limiter = rate_limit::RateLimiter::new(rate_limit::RateLimits::from_env());
+    let limiter =
+        rate_limit::RateLimiter::new(rate_limit::RateLimits::from_env(), cfg.trusted_proxy_hops);
 
     axum::Router::new()
         .nest("/api", routes::api_router())
@@ -152,38 +154,71 @@ fn build_app(cfg: Arc<config::Config>, state: state::AppState) -> axum::Router {
         )
 }
 
+/// Load `.env` files before logging is configured (they may set `RUST_LOG`).
+/// Returns the problems found, so they can be logged afterwards.
+fn load_environment() -> Vec<String> {
+    let mut problems = Vec::with_capacity(3);
+    for result in [dotenvy::from_filename("../backend/.env"), dotenvy::dotenv()] {
+        match result {
+            Err(err) if !err.not_found() => problems.push(format!(".env file ignored: {err}")),
+            _ => {}
+        }
+    }
+    if let Ok(path) = std::env::var("ENV_FILE") {
+        if let Err(err) = config::load_saved_settings(std::path::Path::new(&path)) {
+            problems.push(format!("saved settings in {path} ignored: {err}"));
+        }
+    }
+    debug_assert!(problems.len() <= 3);
+    debug_assert!(problems.iter().all(|p| !p.is_empty()));
+    problems
+}
+
+/// Connect and bring the schema up to date. A failed migration is fatal: serving requests
+/// on a half-migrated schema loses or corrupts data.
+async fn open_database(cfg: &config::Config) -> Result<db::Db, Box<dyn std::error::Error>> {
+    debug_assert!(!cfg.database_url.is_empty());
+    debug_assert!(cfg.db_pool_max > 0);
+    let db = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(cfg.db_pool_max)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .connect(&cfg.database_url)
+        .await?;
+    if let Err(err) = sqlx::migrate!("./migrations").run(&db).await {
+        tracing::error!("database migration failed, refusing to start: {err}");
+        return Err(err.into());
+    }
+    db::ensure_indexes(&db).await;
+    if let Err(err) = seed::seed(&db).await {
+        tracing::error!("seed failed: {}", err.detail);
+    }
+    Ok(db)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = dotenvy::from_filename("../backend/.env");
-    let _ = dotenvy::dotenv();
+    let env_problems = load_environment();
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
+    for problem in &env_problems {
+        tracing::warn!("{problem}");
+    }
 
     let cfg = Arc::new(config::Config::from_env());
     if let Err(msg) = cfg.validate_security() {
         tracing::error!("Security configuration validation failed: {msg}");
         return Err(msg.into());
     }
-
-    let db = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(cfg.db_pool_max)
-        .acquire_timeout(std::time::Duration::from_secs(10))
-        .connect(&cfg.database_url)
-        .await?;
-
-    if let Err(err) = sqlx::migrate!("./migrations").run(&db).await {
-        tracing::warn!("SQLx migration notice: {err}");
-    }
-    db::ensure_indexes(&db).await;
-    if let Err(err) = seed::seed(&db).await {
-        tracing::error!("seed failed: {}", err.detail);
-    }
-
+    let db = open_database(&cfg).await?;
     let state = state::AppState::new(db, cfg.clone());
+    storage::log_status(&state).await;
+
     let app = build_app(cfg.clone(), state);
+    debug_assert!(cfg.port > 0);
+    debug_assert!(!cfg.app_env.is_empty());
     let addr = format!("0.0.0.0:{}", cfg.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(
@@ -191,8 +226,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.app_env,
         cfg.static_dir.display()
     );
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }

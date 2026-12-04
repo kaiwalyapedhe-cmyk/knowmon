@@ -15,3 +15,15 @@
 
 4. **Frontend Linting (`frontend/eslint.config.mjs`, `frontend/package.json`)**
    - Configured ESLint 9 flat config and added `"lint": "eslint src"` + Jest unit test (`src/lib/api.test.js`).
+
+5. **Missing login checks (`qa.rs`, `misc.rs`, `kb.rs`)**
+   - `GET /qa-forms`, `GET /trees`, `GET /trees/:id`, `POST /trees/:id/run` and `GET /kb/categories` now require a signed-in member.
+
+6. **Rate-limit bypass (`rate_limit.rs`)**
+   - The client address is taken from the entries written by our own proxies (`TRUSTED_PROXY_HOPS`), not from the caller-supplied start of `X-Forwarded-For`.
+
+7. **Recordings sent to an external service (`storage.rs`)**
+   - Recordings and attachments are stored in MinIO. The hosted integration proxy is used only when `INTEGRATION_PROXY_URL` is set.
+
+8. **Client-supplied audit scores (`audit_score.rs`, `routes/audits.rs`)**
+   - Scores, fatal status, author and audit id are set by the server from the form definition and answers.

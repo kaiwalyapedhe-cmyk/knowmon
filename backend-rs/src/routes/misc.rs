@@ -79,7 +79,10 @@ fn validate_tree(body: &TreeIn) -> ApiResult<()> {
     Ok(())
 }
 
-async fn list_trees(State(st): State<AppState>) -> ApiResult<Json<Vec<Document>>> {
+async fn list_trees(
+    State(st): State<AppState>,
+    Member(_m): Member,
+) -> ApiResult<Json<Vec<Document>>> {
     Ok(Json(
         db::find(
             &st.db,
@@ -94,6 +97,7 @@ async fn list_trees(State(st): State<AppState>) -> ApiResult<Json<Vec<Document>>
 
 async fn get_tree(
     State(st): State<AppState>,
+    Member(_m): Member,
     Path(tid): Path<String>,
 ) -> ApiResult<Json<Document>> {
     Ok(Json(
@@ -147,7 +151,11 @@ async fn delete_tree(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn run_tree(State(st): State<AppState>, Path(tid): Path<String>) -> ApiResult<Json<Value>> {
+async fn run_tree(
+    State(st): State<AppState>,
+    Member(_m): Member,
+    Path(tid): Path<String>,
+) -> ApiResult<Json<Value>> {
     db::get_or_404(&st.db, "trees", as_doc(json!( { "id": &tid }))).await?;
     db::update(
         &st.db,

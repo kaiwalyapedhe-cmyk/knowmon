@@ -48,6 +48,7 @@ pub fn router() -> Router<AppState> {
         .route("/calibrations/:cid/close", post(close_calibration))
 }
 
+const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
 const AUDIO_TYPES: [(&str, &str); 7] = [
     (".mp3", "audio/mpeg"),
     (".mp4", "audio/mp4"),
@@ -99,87 +100,124 @@ async fn resolve_agent(
     Ok((String::new(), agent_name.to_string()))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Everything needed to register one interaction.
+struct NewInteraction<'a> {
+    channel: &'a str,
+    form: &'a Document,
+    agent_id: &'a str,
+    agent_name: &'a str,
+    customer_name: &'a str,
+    transcript: &'a str,
+    filename: &'a str,
+    data: &'a [u8],
+    batch_id: &'a str,
+}
+
+/// A recording kept for playback plus the local copy used for transcription.
+struct SavedRecording {
+    audio_path: String,
+    audio_type: &'static str,
+    /// Why there is no playback, shown next to the transcript.
+    audio_error: String,
+    temp_path: String,
+}
+
+async fn save_recording(
+    state: &AppState,
+    iid: &str,
+    filename: &str,
+    data: &[u8],
+) -> ApiResult<SavedRecording> {
+    debug_assert!(!iid.is_empty());
+    debug_assert!(!filename.is_empty());
+    let audio_type = audio_type(filename)
+        .ok_or_else(|| AppError::bad(format!("Unsupported audio format: {filename}")))?;
+    if data.len() > MAX_AUDIO_BYTES {
+        return Err(AppError::bad(format!(
+            "Audio must be under 25 MB: {filename}"
+        )));
+    }
+    let ext = filename
+        .rfind('.')
+        .map(|i| filename[i..].to_lowercase())
+        .unwrap_or_default();
+    let key = format!("recordings/{iid}{ext}");
+    // Scoring only needs the transcript, so a storage outage must not lose the interaction.
+    let (audio_path, audio_error) =
+        match storage::put_object(state, &key, data.to_vec(), audio_type).await {
+            Ok(path) => (path, String::new()),
+            Err(err) => {
+                tracing::error!("recording {iid} was not stored: {}", err.detail);
+                (String::new(), err.detail)
+            }
+        };
+    let temp = std::env::temp_dir().join(format!("{iid}{ext}"));
+    tokio::fs::write(&temp, data).await?;
+    Ok(SavedRecording {
+        audio_path,
+        audio_type,
+        audio_error,
+        temp_path: temp.to_string_lossy().to_string(),
+    })
+}
+
+fn interaction_entry(
+    iid: &str,
+    creator: &str,
+    new: &NewInteraction,
+    audio: Option<&SavedRecording>,
+) -> Document {
+    debug_assert!(!iid.is_empty());
+    debug_assert!(CHANNELS.contains(&new.channel));
+    as_doc(json!( {
+        "id": iid,
+        "channel": new.channel,
+        "agent_id": new.agent_id,
+        "agent_name": new.agent_name.trim(),
+        "customer_name": new.customer_name.trim(),
+        "form_id": doc_str(new.form, "id"),
+        "form_name": doc_str(new.form, "name"),
+        "source": if audio.is_some() { "audio" } else { "text" },
+        "audio_name": if audio.is_some() { new.filename } else { "" },
+        "audio_path": audio.map_or("", |a| a.audio_path.as_str()),
+        "audio_type": audio.map_or("", |a| a.audio_type),
+        "audio_error": audio.map_or("", |a| a.audio_error.as_str()),
+        "batch_id": new.batch_id,
+        "transcript": new.transcript,
+        "status": if audio.is_some() { "transcribing" } else { "scoring" },
+        "created_by": creator,
+        "created_at": now(),
+    }))
+}
+
 async fn create_interaction_record(
     state: &AppState,
     m: &Document,
-    channel: &str,
-    form: &Document,
-    agent_id: &str,
-    agent_name: &str,
-    customer_name: &str,
-    transcript: &str,
-    filename: &str,
-    data: &[u8],
-    batch_id: &str,
+    new: NewInteraction<'_>,
 ) -> ApiResult<Document> {
-    if !CHANNELS.contains(&channel) {
+    debug_assert!(!doc_str(m, "user_id").is_empty());
+    if !CHANNELS.contains(&new.channel) {
         return Err(AppError::bad("Unknown channel"));
     }
-    if agent_name.trim().is_empty() {
+    if new.agent_name.trim().is_empty() {
         return Err(AppError::bad("Choose or enter an agent"));
     }
     let iid = new_id();
-    let mut audio_path = String::new();
-    let mut content_type = String::new();
-    let mut temp_path: Option<String> = None;
-    if !filename.is_empty() {
-        let ctype = audio_type(filename)
-            .ok_or_else(|| AppError::bad(format!("Unsupported audio format: {filename}")))?;
-        if data.len() > 25 * 1024 * 1024 {
-            return Err(AppError::bad(format!(
-                "Audio must be under 25 MB: {filename}"
-            )));
-        }
-        content_type = ctype.to_string();
-        let ext = filename
-            .rfind('.')
-            .map(|i| filename[i..].to_lowercase())
-            .unwrap_or_default();
-        match storage::put_object(
-            state,
-            &format!("recordings/{iid}{ext}"),
-            data.to_vec(),
-            ctype,
-        )
-        .await
-        {
-            Ok(meta) => audio_path = doc_str(&meta, "path"),
-            Err(err) => tracing::error!(
-                "recording upload failed; continuing without playback: {:?}",
-                err.detail
-            ),
-        }
-        let path = std::env::temp_dir().join(format!("{iid}{ext}"));
-        tokio::fs::write(&path, data).await?;
-        temp_path = Some(path.to_string_lossy().to_string());
-    } else if transcript.trim().is_empty() {
+    let audio = if !new.filename.is_empty() {
+        Some(save_recording(state, &iid, new.filename, new.data).await?)
+    } else if new.transcript.trim().is_empty() {
         return Err(no_transcript_error());
-    }
-    let entry = as_doc(json!( {
-        "id": &iid,
-        "channel": channel,
-        "agent_id": agent_id,
-        "agent_name": agent_name.trim(),
-        "customer_name": customer_name.trim(),
-        "form_id": doc_str(form, "id"),
-        "form_name": doc_str(form, "name"),
-        "source": if temp_path.is_some() { "audio" } else { "text" },
-        "audio_name": if temp_path.is_some() { filename } else { "" },
-        "audio_path": &audio_path,
-        "audio_type": &content_type,
-        "batch_id": batch_id,
-        "transcript": transcript,
-        "status": if temp_path.is_some() { "transcribing" } else { "scoring" },
-        "created_by": doc_str(m, "user_id"),
-        "created_at": now(),
-    }));
+    } else {
+        None
+    };
+    let entry = interaction_entry(&iid, &doc_str(m, "user_id"), &new, audio.as_ref());
+    debug_assert_eq!(doc_str(&entry, "id"), iid);
     db::insert(&state.db, "interactions", entry.clone()).await?;
     let state_clone = state.clone();
-    let iid_clone = iid.clone();
-    let filename = filename.to_string();
+    let filename = new.filename.to_string();
+    let temp_path = audio.map(|a| a.temp_path);
     tokio::spawn(async move {
-        process_interaction(state_clone, iid_clone, temp_path, filename).await;
+        process_interaction(state_clone, iid, temp_path, filename).await;
     });
     Ok(entry)
 }
@@ -308,15 +346,17 @@ async fn create_interaction(
     let doc = create_interaction_record(
         &st,
         &m,
-        &channel,
-        &form,
-        &agent_id,
-        &agent_name,
-        &customer_name,
-        &transcript,
-        &filename,
-        &data,
-        "",
+        NewInteraction {
+            channel: &channel,
+            form: &form,
+            agent_id: &agent_id,
+            agent_name: &agent_name,
+            customer_name: &customer_name,
+            transcript: &transcript,
+            filename: &filename,
+            data: &data,
+            batch_id: "",
+        },
     )
     .await?;
     Ok(Json(doc))
@@ -371,15 +411,17 @@ async fn bulk_audio(
         match create_interaction_record(
             &st,
             &m,
-            &channel,
-            &form,
-            &agent_id,
-            &agent_name,
-            "",
-            "",
-            &fname,
-            &data,
-            &batch_id,
+            NewInteraction {
+                channel: &channel,
+                form: &form,
+                agent_id: &agent_id,
+                agent_name: &agent_name,
+                customer_name: "",
+                transcript: "",
+                filename: &fname,
+                data: &data,
+                batch_id: &batch_id,
+            },
         )
         .await
         {
@@ -558,15 +600,17 @@ async fn bulk_sheet(
         match create_interaction_record(
             &st,
             &m,
-            &channel,
-            &form,
-            &agent_id,
-            &agent_name,
-            row.get("customer_name").map(|s| s.as_str()).unwrap_or(""),
-            row.get("transcript").map(|s| s.as_str()).unwrap_or(""),
-            "",
-            &[],
-            &batch_id,
+            NewInteraction {
+                channel: &channel,
+                form: &form,
+                agent_id: &agent_id,
+                agent_name: &agent_name,
+                customer_name: row.get("customer_name").map_or("", String::as_str),
+                transcript: row.get("transcript").map_or("", String::as_str),
+                filename: "",
+                data: &[],
+                batch_id: &batch_id,
+            },
         )
         .await
         {

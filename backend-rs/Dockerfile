@@ -31,7 +31,8 @@ WORKDIR /app
 COPY --from=builder /app/target/release/cadence-cx-server /usr/local/bin/cadence-cx-server
 COPY --from=builder /app/migrations /app/migrations
 
-RUN chown -R appuser:appgroup /app
+# /app/config is a volume in Compose; it inherits this ownership when first created
+RUN mkdir -p /app/config && chown -R appuser:appgroup /app && chmod 700 /app/config
 USER appuser
 
 ENV APP_ENV=production \

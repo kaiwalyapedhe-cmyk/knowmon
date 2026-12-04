@@ -1,0 +1,2 @@
+# Migrations are checksummed byte for byte: line endings must not depend on the platform.
+*.sql text eol=lf

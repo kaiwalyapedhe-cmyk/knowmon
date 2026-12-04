@@ -312,7 +312,10 @@ async fn list_articles(
     ))
 }
 
-async fn categories(State(st): State<AppState>) -> ApiResult<Json<Vec<String>>> {
+async fn categories(
+    State(st): State<AppState>,
+    Member(_m): Member,
+) -> ApiResult<Json<Vec<String>>> {
     let mut values: Vec<String> = db::distinct(&st.db, "articles", "category", Document::new())
         .await?
         .into_iter()

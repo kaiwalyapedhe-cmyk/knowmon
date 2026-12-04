@@ -50,29 +50,37 @@ async fn get_integrations(State(st): State<AppState>, Admin(_m): Admin) -> ApiRe
     })))
 }
 
+fn save_error(err: std::io::Error) -> AppError {
+    debug_assert!(!err.to_string().is_empty());
+    if err.kind() == std::io::ErrorKind::InvalidInput {
+        return AppError::bad(format!("Could not save settings: {err}"));
+    }
+    tracing::error!("settings file not writable: {err}");
+    AppError::internal(format!("Could not save settings: {err}"))
+}
+
 async fn save_ldap(
     State(st): State<AppState>,
     Admin(_m): Admin,
     Json(body): Json<LdapConfigIn>,
 ) -> ApiResult<Json<Value>> {
-    let mut updates: Vec<(String, Option<String>)> = vec![
-        ("LDAP_URL".into(), Some(body.url.trim().to_string())),
-        ("LDAP_BASE_DN".into(), Some(body.base_dn.trim().to_string())),
-        ("LDAP_BIND_DN".into(), Some(body.bind_dn.trim().to_string())),
+    let mut updates: Vec<(String, String)> = vec![
+        ("LDAP_URL".into(), body.url.trim().to_string()),
+        ("LDAP_BASE_DN".into(), body.base_dn.trim().to_string()),
+        ("LDAP_BIND_DN".into(), body.bind_dn.trim().to_string()),
         (
             "LDAP_USER_FILTER".into(),
-            Some(body.user_filter.trim().to_string()),
+            body.user_filter.trim().to_string(),
         ),
         (
             "LDAP_TEAM_LEAD_GROUP_DN".into(),
-            Some(body.team_lead_group_dn.trim().to_string()),
+            body.team_lead_group_dn.trim().to_string(),
         ),
     ];
     if let Some(pw) = body.bind_password.as_deref().filter(|p| !p.is_empty()) {
-        updates.push(("LDAP_BIND_PASSWORD".into(), Some(pw.to_string())));
+        updates.push(("LDAP_BIND_PASSWORD".into(), pw.to_string()));
     }
-    update_env_file(&st.cfg.env_file, &updates)
-        .map_err(|e| AppError::internal(format!("Could not save settings: {e}")))?;
+    update_env_file(&st.cfg.env_file, &updates).map_err(save_error)?;
     {
         let mut integrations = st.integrations.write().await;
         integrations.ldap.url = body.url.trim().to_string();
@@ -116,27 +124,17 @@ async fn save_smtp(
     Admin(_m): Admin,
     Json(body): Json<SmtpConfigIn>,
 ) -> ApiResult<Json<Value>> {
-    let mut updates: Vec<(String, Option<String>)> = vec![
-        ("SMTP_HOST".into(), Some(body.host.trim().to_string())),
-        ("SMTP_PORT".into(), Some(body.port.to_string())),
-        (
-            "SMTP_SECURITY".into(),
-            Some(body.security.trim().to_lowercase()),
-        ),
-        (
-            "SMTP_USERNAME".into(),
-            Some(body.username.trim().to_string()),
-        ),
-        (
-            "SMTP_FROM".into(),
-            Some(body.from_address.trim().to_string()),
-        ),
+    let mut updates: Vec<(String, String)> = vec![
+        ("SMTP_HOST".into(), body.host.trim().to_string()),
+        ("SMTP_PORT".into(), body.port.to_string()),
+        ("SMTP_SECURITY".into(), body.security.trim().to_lowercase()),
+        ("SMTP_USERNAME".into(), body.username.trim().to_string()),
+        ("SMTP_FROM".into(), body.from_address.trim().to_string()),
     ];
     if let Some(pw) = body.password.as_deref().filter(|p| !p.is_empty()) {
-        updates.push(("SMTP_PASSWORD".into(), Some(pw.to_string())));
+        updates.push(("SMTP_PASSWORD".into(), pw.to_string()));
     }
-    update_env_file(&st.cfg.env_file, &updates)
-        .map_err(|e| AppError::internal(format!("Could not save settings: {e}")))?;
+    update_env_file(&st.cfg.env_file, &updates).map_err(save_error)?;
     {
         let mut integrations = st.integrations.write().await;
         integrations.smtp.host = body.host.trim().to_string();

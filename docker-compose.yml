@@ -73,6 +73,12 @@ services:
       SEED_DEMO_DATA: "false"
       S3_ENDPOINT: http://minio:9000
       S3_BUCKET: ${S3_BUCKET:-knowmon-media}
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:-knowmon_minio}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+      # LDAP/SMTP settings saved from the Integrations screen (they win over the values below)
+      ENV_FILE: /app/config/settings.env
+      # Number of proxies in front of the backend: 1 = bundled Nginx only
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
       LDAP_URL: ${LDAP_URL:-}
       LDAP_BASE_DN: ${LDAP_BASE_DN:-}
       LDAP_BIND_DN: ${LDAP_BIND_DN:-}
@@ -89,9 +95,13 @@ services:
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
       WEBHOOK_CRON_SECRET: ${WEBHOOK_CRON_SECRET:-}
+    volumes:
+      - app_config:/app/config
     depends_on:
       postgres:
         condition: service_healthy
+      minio:
+        condition: service_started
     networks:
       - knowmon-internal
     healthcheck:
@@ -138,6 +148,8 @@ volumes:
     name: knowmon_pgdata
   minio_data:
     name: knowmon_minio_data
+  app_config:
+    name: knowmon_app_config
 
 networks:
   knowmon-internal:

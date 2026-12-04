@@ -1,6 +1,6 @@
 //! Transmon / CadenceCX QA Operations — Audit Reports, Import/Export, and Auto-Sampling.
 
-use crate::auth::{role_of, Qa, Staff};
+use crate::auth::{Qa, Staff};
 use crate::db::{self, Query as DbQuery};
 use crate::error::{ApiResult, AppError};
 use crate::state::AppState;
@@ -104,19 +104,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/qa-ops/transmon/metadata", get(get_metadata))
         .route("/qa-ops/audits/metadata", get(get_metadata))
-        .route(
-            "/qa-ops/transmon/audits",
-            get(list_audits).post(create_audit),
-        )
-        .route("/qa-ops/audits", get(list_audits).post(create_audit))
-        .route(
-            "/qa-ops/transmon/audits/:audit_id",
-            get(get_audit_detail).put(update_audit),
-        )
-        .route(
-            "/qa-ops/audits/:audit_id",
-            get(get_audit_detail).put(update_audit),
-        )
+        .route("/qa-ops/transmon/audits", get(list_audits))
+        .route("/qa-ops/audits", get(list_audits))
+        .route("/qa-ops/transmon/audits/:audit_id", get(get_audit_detail))
+        .route("/qa-ops/audits/:audit_id", get(get_audit_detail))
         .route("/qa-ops/transmon/import", post(import_records))
         .route("/qa-ops/transmon/export", get(export_records))
         .route(
@@ -143,7 +134,7 @@ fn clean_str(val: &str) -> String {
     }
 }
 
-fn pick_non_empty(map: &Map<String, Value>, keys: &[&str]) -> String {
+pub fn pick_non_empty(map: &Map<String, Value>, keys: &[&str]) -> String {
     for k in keys {
         if let Some(v) = map.get(*k).and_then(|x| x.as_str()) {
             let trimmed = v.trim();
@@ -172,7 +163,7 @@ fn normalize_raw_map(raw: Map<String, Value>) -> Map<String, Value> {
     m
 }
 
-fn non_empty_or(map: &Map<String, Value>, keys: &[&str], fallback: String) -> String {
+pub fn non_empty_or(map: &Map<String, Value>, keys: &[&str], fallback: String) -> String {
     let v = pick_non_empty(map, keys);
     if v.is_empty() {
         fallback
@@ -467,185 +458,6 @@ async fn get_audit_detail(
     )
     .await?
     .ok_or_else(|| AppError::not_found("Audit record not found"))?;
-    Ok(Json(doc))
-}
-
-fn build_audit_doc(
-    mut raw: Map<String, Value>,
-    actor_name: &str,
-    existing_id: Option<&str>,
-) -> Document {
-    let section_answers = raw.remove("section_answers");
-    let section_b = raw.remove("section_b");
-    let form_id = non_empty_or(&raw, &["Form Id", "form_id"], "GENERIC".into());
-    if let Some(id) = existing_id {
-        raw.insert("Audit Id".into(), json!(id));
-        raw.insert("id".into(), json!(id));
-    } else if pick_non_empty(&raw, &["Audit Id", "audit_id"]).is_empty() {
-        let short = &new_id()[..8];
-        let gen_id = format!("{form_id}-{short}");
-        raw.insert("Audit Id".into(), json!(gen_id));
-    }
-    if pick_non_empty(&raw, &["Created By"]).is_empty() && !actor_name.is_empty() {
-        raw.insert("Created By".into(), json!(actor_name));
-    }
-    let mut doc = parse_transmon_row(raw);
-    if let Some(sa) = section_answers {
-        doc.insert("section_answers", sa);
-    }
-    if let Some(sb) = section_b {
-        doc.insert("section_b", sb);
-    }
-    doc
-}
-
-async fn sync_audit_to_interaction_and_coaching(
-    st: &AppState,
-    doc: &Document,
-    actor: &Document,
-) -> ApiResult<()> {
-    let audit_id = doc_str(doc, "id");
-    let score = doc_f64(doc, "audit_score");
-    let fatal_count = doc_i64(doc, "fatal_count");
-    let fatal = fatal_count > 0 || doc_str(doc, "fatal_status").eq_ignore_ascii_case("yes");
-    let agent_id = doc_str(doc, "Agentid");
-    let agent_name = doc_str(doc, "Agentname");
-    let form_id = doc_str(doc, "Form Id");
-    let process_name = doc_str(doc, "process_name");
-    let interaction_doc = as_doc(json!({
-        "id": &audit_id,
-        "source": "audit_form",
-        "agent_id": &agent_id,
-        "agent_name": if agent_name.is_empty() { &agent_id } else { &agent_name },
-        "form_id": &form_id,
-        "process_name": &process_name,
-        "client_name": doc_str(doc, "client_name"),
-        "channel": "all",
-        "score": score,
-        "overall_score": score,
-        "fatal": fatal,
-        "fatal_count": fatal_count,
-        "status": "scored",
-        "evaluated_by": doc_str(actor, "name"),
-        "updated_at": now(),
-    }));
-    let exists = db::find_one(&st.db, "interactions", as_doc(json!({ "id": &audit_id }))).await?;
-    if exists.is_some() {
-        db::set_fields(
-            &st.db,
-            "interactions",
-            as_doc(json!({ "id": &audit_id })),
-            interaction_doc,
-        )
-        .await?;
-    } else {
-        let mut created = interaction_doc;
-        created.insert("created_at", json!(now()));
-        db::insert(&st.db, "interactions", created).await?;
-    }
-    if fatal || score < 70.0 {
-        let coach_id = format!("coach-{audit_id}");
-        let has_coach =
-            db::find_one(&st.db, "coaching", as_doc(json!({ "id": &coach_id }))).await?;
-        if has_coach.is_none() {
-            let reason = if fatal {
-                "Auto-assigned: Fatal / ZTP compliance breach in audit"
-            } else {
-                "Auto-assigned: Audit score below 70% threshold"
-            };
-            db::insert(
-                &st.db,
-                "coaching",
-                as_doc(json!({
-                    "id": &coach_id,
-                    "interaction_id": &audit_id,
-                    "agent_id": &agent_id,
-                    "agent_name": if agent_name.is_empty() { &agent_id } else { &agent_name },
-                    "form_id": &form_id,
-                    "process_name": &process_name,
-                    "score": score,
-                    "status": "open",
-                    "reason": reason,
-                    "created_by": doc_str(actor, "user_id"),
-                    "created_at": now(),
-                })),
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
-async fn create_audit(
-    State(st): State<AppState>,
-    Qa(m): Qa,
-    Json(raw): Json<Map<String, Value>>,
-) -> ApiResult<Json<Document>> {
-    let actor = doc_str(&m, "name");
-    let mut doc = build_audit_doc(raw, &actor, None);
-    doc.insert("created_by_id", json!(doc_str(&m, "user_id")));
-    doc.insert("created_at", json!(now()));
-    doc.insert("updated_at", json!(now()));
-    db::insert(&st.db, "transmon_audits", doc.clone()).await?;
-    sync_audit_to_interaction_and_coaching(&st, &doc, &m).await?;
-    Ok(Json(doc))
-}
-
-async fn update_audit(
-    State(st): State<AppState>,
-    Qa(m): Qa,
-    Path(audit_id): Path<String>,
-    Json(raw): Json<Map<String, Value>>,
-) -> ApiResult<Json<Document>> {
-    let existing = db::find_one(
-        &st.db,
-        "transmon_audits",
-        as_doc(json!({ "$or": [{ "Audit Id": &audit_id }, { "id": &audit_id }] })),
-    )
-    .await?
-    .ok_or_else(|| AppError::not_found("Audit record not found"))?;
-    let role = role_of(&m);
-    if role == "qa_auditor" {
-        let uid = doc_str(&m, "user_id");
-        let name = doc_str(&m, "name");
-        let owner_id = doc_str(&existing, "created_by_id");
-        let owner_name = doc_str(&existing, "Created By");
-        if owner_id != uid && owner_name != name {
-            return Err(AppError::forbidden(
-                "QA Auditors can only edit their own submitted audits",
-            ));
-        }
-    }
-    let key_id = doc_str(&existing, "id");
-    let prev_score = doc_f64(&existing, "audit_score");
-    let actor = doc_str(&m, "name");
-    let mut doc = build_audit_doc(raw, &actor, Some(&key_id));
-    doc.insert("updated_at", json!(now()));
-    db::set_fields(
-        &st.db,
-        "transmon_audits",
-        as_doc(json!({ "id": &key_id })),
-        doc.clone(),
-    )
-    .await?;
-    let new_score = doc_f64(&doc, "audit_score");
-    db::insert(
-        &st.db,
-        "score_audit",
-        as_doc(json!({
-            "id": new_id(),
-            "interaction_id": &key_id,
-            "audit_id": &key_id,
-            "previous_score": prev_score,
-            "new_score": new_score,
-            "changed_by": doc_str(&m, "user_id"),
-            "changed_by_name": &actor,
-            "reason": "Audit Form Update",
-            "created_at": now(),
-        })),
-    )
-    .await?;
-    sync_audit_to_interaction_and_coaching(&st, &doc, &m).await?;
     Ok(Json(doc))
 }
 

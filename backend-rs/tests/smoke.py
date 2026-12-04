@@ -1,10 +1,11 @@
 import json
+import os
 import time
 import urllib.request
 import urllib.error
 import uuid
 
-BASE = "http://127.0.0.1:8050/api"
+BASE = os.environ.get("SMOKE_BASE", "http://127.0.0.1:8050/api")
 results = []
 
 
@@ -75,7 +76,7 @@ status, body = call("GET", "/users", token=admin)
 check("GET /users (admin)", status == 200 and len(body.get("users", [])) >= 1, body)
 
 status, body = call("GET", "/qa-forms", token=admin)
-check("seeded QA forms", status == 200 and len(body) == 2, status)
+check("seeded QA forms", status == 200 and len(body) == 3, status)
 
 status, body = call("GET", "/dashboard", token=admin)
 check(
@@ -91,7 +92,7 @@ check("kb categories", status == 200 and "Refunds" in body, body)
 status, body = call("GET", "/kb/articles/kb-refund", token=admin)
 check("article detail + view count", status == 200 and body.get("views", 0) >= 1, status)
 
-status, body = call("GET", "/public/kb", base="http://127.0.0.1:8050/api")
+status, body = call("GET", "/public/kb", base=BASE)
 check("public kb hides non self-service", status == 200 and len(body) == 3, len(body) if status == 200 else body)
 
 status, body = call("GET", "/qa-ops/policies", token=admin)
@@ -244,6 +245,81 @@ csv_body = "channel,agent_name,transcript\nchat,Anita Desai,Agent: hello\nemail,
 payload, ctype = multipart({"form_id": "form-chat"}, {"file": ("rows.csv", csv_body, "text/csv")})
 status, body = call("POST", "/interactions/bulk-sheet", token=admin, raw=payload, ctype=ctype)
 check("bulk CSV import", status == 200 and body.get("created") == 2 and not body.get("errors"), body)
+
+# endpoints that must not answer without a session
+for method, path in [("GET", "/qa-forms"), ("GET", "/trees"), ("GET", "/trees/tree-refund"),
+                     ("POST", "/trees/tree-refund/run"), ("GET", "/kb/categories")]:
+    status, body = call(method, path)
+    check(f"{method} {path} needs a login", status == 401, status)
+
+# recordings are kept in object storage and can be played back
+status, body = call("GET", f"/interactions/{audio_id}", token=admin)
+check("recording stored", status == 200 and body.get("audio_path") and not body.get("audio_error"), body)
+status, body = call("GET", f"/interactions/{audio_id}/audio", token=admin)
+check("recording plays back", status == 200 and body[:4] == b"RIFF", (status, body))
+
+# audit form: attachments
+payload, ctype = multipart({}, {"file": ("Proof \u00e9.PDF", b"%PDF-1.4 proof", "application/pdf")})
+status, attachment = call("POST", "/qa-ops/audits/attachments", token=admin, raw=payload, ctype=ctype)
+check("attachment upload", status == 200 and attachment.get("file_id", "").endswith(".pdf"), attachment)
+status, body = call("GET", f"/qa-ops/audits/attachments/{attachment.get('file_id')}", token=admin)
+check("attachment download", status == 200 and body == b"%PDF-1.4 proof", (status, body))
+status, _ = call("GET", f"/qa-ops/audits/attachments/{attachment.get('file_id')}", token=agent)
+check("agents cannot download attachments", status == 403, status)
+status, _ = call("GET", "/qa-ops/audits/attachments/..%2Frecordings%2Fx.wav", token=admin)
+check("attachment path traversal refused", status == 404, status)
+
+# audit form: scoring, agent link and coaching
+sections = [
+    {"id": "m", "title": "Details", "kind": "metadata", "fields": []},
+    {"id": "s", "title": "Quality", "kind": "scoring", "questions": [
+        {"id": "a", "parameter": "Greeting", "domain": "Quality", "weight": 1},
+        {"id": "b", "parameter": "Accuracy", "domain": "Quality", "weight": 3, "scoring_options": "5:100, 4:80, 1:20, NA:na"},
+    ]},
+]
+status, form = call("POST", "/qa-forms", token=admin, body={"name": "Smoke audit", "form_id": f"SMOKE_{uuid.uuid4().hex[:8]}", "sections": sections})
+check("create audit form", status == 200, form)
+agent_email = "agent.person@jswshakti.in"
+
+
+def audit(a, b, **extra):
+    return {"Form Id": form["id"], "Agentid": agent_email.upper(), "Agentname": "Agent Person",
+            "section_b": {"proof": attachment},
+            "section_answers": [{"id": "a", "option": a}, {"id": "b", "option": b, "reason": "SOP Gap"}], **extra}
+
+
+status, body = call("POST", "/qa-ops/audits", token=admin, body=audit("NA", "NA"))
+check("untouched audit rejected", status == 400, body)
+status, body = call("POST", "/qa-ops/audits", token=admin, body=audit("Yes", "5", **{"Form Id": "nope"}))
+check("unknown form rejected", status == 400, body)
+status, body = call("POST", "/qa-ops/audits", token=admin, body=audit(
+    "No", "4", **{"Audit Score": "100", "audit_score": 100, "Created By": "Somebody Else", "Audit Id": "forged"}))
+check("server calculates the score", status == 200 and body.get("audit_score") == 60 and body.get("Audit Score") == "60", body)
+check("identity fields cannot be forged", status == 200 and body["Audit Id"] != "forged" and body["Created By"] != "Somebody Else", body)
+check("attachment kept with the audit", status == 200 and body["section_b"]["proof"]["file_id"] == attachment.get("file_id"), body)
+audit_id = body.get("id")
+
+status, body = call("GET", f"/interactions/{audit_id}", token=agent)
+check("agent sees own audit", status == 200 and body.get("overall_score") == 60 and len(body.get("criteria_results", [])) == 2, body)
+
+
+def agent_session():
+    s, rows = call("GET", "/coaching", token=agent)
+    return next((r for r in rows if r.get("interaction_id") == audit_id), None) if s == 200 else None
+
+
+session = agent_session()
+check("agent sees the coaching session", session is not None, session)
+check("coaching session is complete", session and all(isinstance(session.get(k), list) for k in ("action_items", "article_ids", "course_ids"))
+      and session.get("focus") and session.get("status") == "scheduled", session)
+if session:
+    status, body = call("PUT", f"/coaching/{session['id']}", token=admin, body=session)
+    check("coaching session can be edited", status == 200, body)
+
+status, body = call("PUT", f"/qa-ops/audits/{audit_id}", token=admin, body=audit("Yes", "5", **{"Audit Score": "1"}))
+check("audit update rescored", status == 200 and body.get("audit_score") == 100 and body.get("id") == audit_id, body)
+status, body = call("GET", f"/interactions/{audit_id}", token=agent)
+check("interaction follows the update", status == 200 and body.get("overall_score") == 100, body)
 
 passed = sum(1 for _, ok, _ in results if ok)
 print(f"\n{passed}/{len(results)} checks passed")

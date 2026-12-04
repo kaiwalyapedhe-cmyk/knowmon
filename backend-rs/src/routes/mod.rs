@@ -1,3 +1,4 @@
+pub mod audits;
 pub mod auth_ldap;
 pub mod clerk;
 pub mod digest;
@@ -20,6 +21,7 @@ pub fn api_router() -> Router<AppState> {
         .merge(qa::forms_router())
         .merge(qa::qa_ops_router())
         .merge(transmon::router())
+        .merge(audits::router())
         .merge(interactions::router())
         .merge(kb::router())
         .merge(misc::router())

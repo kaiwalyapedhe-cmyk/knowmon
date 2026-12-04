@@ -28,8 +28,11 @@ class SPAHandler(http.server.SimpleHTTPRequestHandler):
             return
         req = urllib.request.Request(target_url, data=body, method=self.command)
         for key, val in self.headers.items():
-            if key.lower() not in ("host", "content-length"):
+            if key.lower() not in ("host", "content-length", "x-forwarded-for"):
                 req.add_header(key, val)
+        # Append the real peer so the backend never trusts a caller-supplied address.
+        hops = [v for v in (self.headers.get("X-Forwarded-For"), self.client_address[0]) if v]
+        req.add_header("X-Forwarded-For", ", ".join(hops))
 
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:  # nosemgrep

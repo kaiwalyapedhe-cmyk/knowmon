@@ -54,8 +54,8 @@ export default function InteractionDetail() {
         </div>
         {it.status === "scored" ? (
           <div className="flex items-center gap-8">
-            <div><div className="label-mono">Sentiment</div><div className="mt-1 capitalize" data-testid="interaction-sentiment">{it.sentiment}</div></div>
-            <div><div className="label-mono">CSAT</div><div className="mt-1 font-mono" data-testid="interaction-csat">{it.csat_predicted}/5</div></div>
+            {it.sentiment && <div><div className="label-mono">Sentiment</div><div className="mt-1 capitalize" data-testid="interaction-sentiment">{it.sentiment}</div></div>}
+            {it.csat_predicted != null && <div><div className="label-mono">CSAT</div><div className="mt-1 font-mono" data-testid="interaction-csat">{it.csat_predicted}/5</div></div>}
             <div className="text-right"><div className="label-mono">QA score{it.original_score != null && <span className="ml-1 text-slate-400 line-through" data-testid="interaction-original-score">{it.original_score}</span>}</div>
               <div data-testid="interaction-overall-score" className={`font-display text-5xl font-extrabold ${it.auto_failed ? "text-red-600" : scoreColor(it.overall_score)}`}>{it.auto_failed ? "FAIL" : `${it.overall_score}`}</div></div>
           </div>
@@ -68,7 +68,7 @@ export default function InteractionDetail() {
         {(it.auto_failed || it.compliance_flags?.length > 0) && (
           <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-5" data-testid="compliance-flag-alert">
             <div className="mb-2 flex items-center gap-2 font-semibold text-red-700"><AlertTriangle className="h-4 w-4" />{it.auto_failed ? "Auto-fail: a mandatory criterion was missed" : "Compliance risks detected"}</div>
-            {it.compliance_flags.map((f, i) => (
+            {(it.compliance_flags || []).map((f, i) => (
               <div key={i} className="mt-2 text-sm"><span className="mr-2 rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[10px] uppercase text-red-700">{f.severity}</span>{f.issue}{f.quote && (it.segments?.length ? <button onClick={() => player.current?.seekToQuote(f.quote)} data-testid={`flag-quote-${i}`} className="ml-2 italic text-slate-500 underline decoration-dotted hover:text-[#1B3F94]">“{f.quote}” ▸ play</button> : <span className="ml-2 italic text-slate-500">“{f.quote}”</span>)}</div>
             ))}
           </div>
@@ -77,7 +77,7 @@ export default function InteractionDetail() {
           <div className="card-surface p-6 lg:col-span-7" data-testid="criteria-breakdown">
             <div className="label-mono mb-4">Rubric evaluation</div>
             <div className="space-y-5">
-              {it.criteria_results.map((c) => (
+              {(it.criteria_results || []).map((c) => (
                 <div key={c.id}>
                   <div className="mb-1.5 flex items-center justify-between text-sm">
                     <span className="flex items-center gap-2 font-medium">{c.passed ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> : <XCircle className="h-4 w-4 text-red-600" />}{c.name}{c.auto_fail && <span className="font-mono text-[10px] text-red-700">AUTO-FAIL</span>}</span>
@@ -90,7 +90,7 @@ export default function InteractionDetail() {
             </div>
           </div>
           <div className="space-y-4 lg:col-span-5">
-            <div className="card-surface p-6"><div className="label-mono mb-2">AI summary</div><p className="text-sm text-slate-600" data-testid="interaction-summary">{it.summary}</p></div>
+            <div className="card-surface p-6"><div className="label-mono mb-2">{it.source === "audit_form" ? "Auditor observations" : "AI summary"}</div><p className="text-sm text-slate-600" data-testid="interaction-summary">{it.summary}</p></div>
             <List icon={ThumbsUp} title="Strengths" items={it.strengths} color="text-emerald-600" testId="interaction-strengths" />
             <List icon={Wrench} title="Coaching opportunities" items={it.improvements} color="text-amber-600" testId="interaction-improvements" />
             <div className="card-surface p-6" data-testid="recommended-articles">

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Loader2, Printer, Save, Star } from "lucide-react";
 import { toast } from "sonner";
 import { useApi, errMsg } from "@/lib/api";
+import { answersProblem, computeMetrics, isBlank, parseScoringOptions, questionWeight } from "@/lib/auditScore";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -78,21 +79,9 @@ export function fieldsForForm(form) {
   return DEFAULT_SECTION_B_FIELDS;
 }
 
-const DEFAULT_REASONS = ["None selected", "SOP Gap", "Process Error", "Communication Gap", "Compliance Breach", "Tool / System Issue", "Other"];
+const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
-function parseScoringOptions(raw) {
-  const str = String(raw || "Yes:100, No:0, NA:na");
-  return str
-    .split(",")
-    .map((part) => {
-      const [labelPart, pctPart] = part.split(":").map((s) => s.trim());
-      if (!labelPart) return null;
-      const isNa = String(pctPart || "").toLowerCase() === "na" || labelPart.toUpperCase() === "NA";
-      const pct = isNa ? 0 : Number(pctPart ?? (labelPart.toLowerCase() === "no" || labelPart.toLowerCase() === "fail" ? 0 : 100));
-      return { label: labelPart, pct: Number.isFinite(pct) ? pct : 0, isNa };
-    })
-    .filter(Boolean);
-}
+const DEFAULT_REASONS = ["None selected", "SOP Gap", "Process Error", "Communication Gap", "Compliance Breach", "Tool / System Issue", "Other"];
 
 function resolveSections(form) {
   if (Array.isArray(form?.sections) && form.sections.length > 0 && form.sections[0]?.kind) {
@@ -158,6 +147,8 @@ function buildInitialAnswers(sections, existingAudit) {
       const prev = savedById.get(q.id);
       const opts = parseScoringOptions(q.scoring_options);
       const defaultOpt = opts.find((o) => o.isNa)?.label || opts[0]?.label || "NA";
+      // Imported audits keep raw values in NA1..NA3 that are not always one of the options.
+      const imported = opts.find((o) => o.label === existingAudit?.[`NA${legacyIdx}`])?.label;
       const customReasons = Array.isArray(q.reasons) && q.reasons.length ? ["None selected", ...q.reasons] : DEFAULT_REASONS;
       rows.push({
         id: q.id,
@@ -165,12 +156,12 @@ function buildInitialAnswers(sections, existingAudit) {
         domain: q.domain || "General",
         parameter: q.parameter || "Standard",
         question: q.question || "Question",
-        weight: Number(q.weight || 1),
+        weight: questionWeight(q.weight),
         auto_fail: Boolean(q.auto_fail),
         scoring_options: q.scoring_options || "Yes:100, No:0, NA:na",
         parsedOptions: opts,
         reasons: customReasons,
-        option: prev?.option ?? existingAudit?.[`NA${legacyIdx}`] ?? defaultOpt,
+        option: prev?.option ?? imported ?? defaultOpt,
         reason: prev?.reason ?? existingAudit?.[`Q${legacyIdx}-Reason`] ?? "None selected",
         remarks: prev?.remarks ?? existingAudit?.[`Q${legacyIdx}-Remarks`] ?? "",
       });
@@ -179,7 +170,7 @@ function buildInitialAnswers(sections, existingAudit) {
   return rows;
 }
 
-function renderMetadataControl(field, value, onChange) {
+function renderMetadataControl(field, value, onChange, onDownload) {
   const opts = Array.isArray(field.options) && field.options.length > 0 ? field.options : ["Option 1", "Option 2"];
   const scaleMax = Math.max(2, Math.min(10, Number(field.scale_max) || 5));
 
@@ -326,10 +317,24 @@ function renderMetadataControl(field, value, onChange) {
             onChange={(e) => {
               const file = e.target.files?.[0];
               if (!file) return;
-              onChange({ name: file.name, size: file.size, type: file.type });
+              if (file.size > MAX_ATTACHMENT_BYTES) {
+                toast.error("Attachments must be under 25 MB");
+                e.target.value = "";
+                return;
+              }
+              // Uploaded on submit, so cancelling the form leaves nothing behind.
+              onChange({ name: file.name, size: file.size, file });
             }}
           />
-          {value?.name && <span className="text-[11px] text-slate-500 font-mono">Attached: {value.name}</span>}
+          {value?.file && <span className="text-[11px] text-slate-500 font-mono">Will be uploaded: {value.name}</span>}
+          {value?.file_id && (
+            <button type="button" onClick={() => onDownload(value)} className="self-start text-[11px] font-mono text-[#1B3F94] underline" data-testid={`attachment-${value.file_id}`}>
+              Download {value.name}
+            </button>
+          )}
+          {value?.name && !value.file && !value.file_id && (
+            <span className="text-[11px] text-red-600">{value.name} was never uploaded. Choose the file again.</span>
+          )}
         </div>
       );
     case "textarea":
@@ -453,44 +458,7 @@ export default function GenericAuditFormModal({
     }
   }, [activeForm, sections, existingAudit]);
 
-  const metrics = useMemo(() => {
-    let scorable = 0;
-    let scoring = 0;
-    let fatalCount = 0;
-    const domainMap = new Map();
-    for (const r of rows) {
-      const w = Number(r.weight || 1);
-      const dom = r.domain || "General";
-      if (!domainMap.has(dom)) domainMap.set(dom, { scorable: 0, scoring: 0 });
-      const d = domainMap.get(dom);
-      const matched = (r.parsedOptions || []).find((o) => o.label === r.option);
-      if (matched && !matched.isNa) {
-        const earned = (w * matched.pct) / 100;
-        scorable += w;
-        scoring += earned;
-        d.scorable += w;
-        d.scoring += earned;
-        if (r.auto_fail && matched.pct === 0) fatalCount += 1;
-      }
-    }
-    const ztpYes = String(metaValues["Ztp"] || "").toLowerCase() === "yes";
-    const rawPct = scorable > 0 ? (scoring / scorable) * 100 : 0;
-    const auditScore = fatalCount > 0 || ztpYes ? 0 : Number(rawPct.toFixed(2));
-    const domainBreakdown = Array.from(domainMap.entries()).map(([domain, val]) => ({
-      domain,
-      scorable: Number(val.scorable.toFixed(2)),
-      scoring: Number(val.scoring.toFixed(2)),
-      pct: val.scorable > 0 ? Number(((val.scoring / val.scorable) * 100).toFixed(2)) : 0,
-    }));
-    return {
-      scorable: Number(scorable.toFixed(2)),
-      scoring: Number(scoring.toFixed(2)),
-      auditScore,
-      fatalCount,
-      ztpYes,
-      domainBreakdown,
-    };
-  }, [rows, metaValues]);
+  const metrics = useMemo(() => computeMetrics(rows, metaValues["Ztp"]), [rows, metaValues]);
 
   const updateRow = (id, patch) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -507,33 +475,56 @@ export default function GenericAuditFormModal({
     }));
   };
 
+  const downloadAttachment = async (attachment) => {
+    try {
+      const res = await api.get(`/qa-ops/audits/attachments/${attachment.file_id}`, { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = attachment.name;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error("The attachment could not be downloaded");
+    }
+  };
+
+  // Uploads newly chosen files and returns the field values with their stored references.
+  const uploadAttachments = async () => {
+    const uploaded = {};
+    for (const [key, value] of Object.entries(metaValues)) {
+      if (!value?.file) continue;
+      const body = new FormData();
+      body.append("file", value.file);
+      const res = await api.post("/qa-ops/audits/attachments", body);
+      uploaded[key] = res.data;
+      // Remember it at once: a retry after a failed save must not upload it again.
+      setMetaValues((prev) => ({ ...prev, [key]: res.data }));
+    }
+    return { ...metaValues, ...uploaded };
+  };
+
   const handleSave = async () => {
-    for (const sec of sections) {
-      if (sec.kind !== "metadata") continue;
-      for (const fld of sec.fields || []) {
-        if (fld.required && !String(metaValues[fld.key] ?? "").trim()) {
-          toast.error(`Please fill required field: ${fld.label}`);
-          return;
-        }
-      }
+    const fields = sections.filter((s) => s.kind === "metadata").flatMap((s) => s.fields || []);
+    const missing = fields.find((f) => f.required && isBlank(metaValues[f.key]));
+    const problem = missing ? `Please fill required field: ${missing.label}` : answersProblem(rows, metrics);
+    if (problem) {
+      toast.error(problem);
+      return;
     }
     setSaving(true);
     try {
+      const values = await uploadAttachments();
       const formId = activeForm?.form_id || activeForm?.id || selectedFormId || "GENERIC_FORM";
       const processName = activeForm?.process_name || activeForm?.name || formId;
+      // The score itself is calculated by the server from these answers.
       const payload = {
+        ...values,
         "Form Id": formId,
         process_name: processName,
-        client_name: metaValues.client_name || activeForm?.client_name || "",
-        "Audit Score": String(metrics.auditScore),
-        "Scorable Value": String(metrics.scorable),
-        "Scoring Value": String(metrics.scoring),
-        "Fatal Count": String(metrics.fatalCount),
-        "Fatal Status": metrics.fatalCount > 0 || metrics.ztpYes ? "Yes" : "No",
-        ...metaValues,
-        section_b: metaValues,
+        client_name: values.client_name || activeForm?.client_name || "",
+        section_b: values,
         section_answers: rows.map(({ parsedOptions: _p, ...rest }) => rest),
-        domain_scores: metrics.domainBreakdown,
       };
       rows.slice(0, 3).forEach((r, i) => {
         payload[`NA${i + 1}`] = r.option;
@@ -664,8 +655,11 @@ export default function GenericAuditFormModal({
                           {field.label}
                           {field.required && <span className="text-red-500 ml-0.5">*</span>}
                         </span>
-                        {renderMetadataControl(field, metaValues[field.key], (val) =>
-                          setMetaValues((prev) => ({ ...prev, [field.key]: val })),
+                        {renderMetadataControl(
+                          field,
+                          metaValues[field.key],
+                          (val) => setMetaValues((prev) => ({ ...prev, [field.key]: val })),
+                          downloadAttachment,
                         )}
                       </div>
                     );

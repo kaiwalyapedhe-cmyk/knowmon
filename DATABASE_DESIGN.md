@@ -22,6 +22,11 @@ Establishes normalized relational enterprise hierarchy tables with foreign keys,
 - `processes (id PK, client_id FK -> clients, name, code, active, ..., UNIQUE(client_id, code))`
 - `security_audit_trail (seq PK, id UNIQUE, category, event, actor, org_id, detail, at)`
 
+### `0003_repair_audit_links.sql`
+Data repair for Audit Form submissions: links their interactions and coaching sessions to the agent's `user_id`, and fills in the list fields the pages expect.
+
+A failed migration is fatal: the backend logs it and exits.
+
 ## 3. Query & Pagination Hardening
 - All SQL predicates in `backend-rs/src/db.rs` use parameterized `$1..$N` bindings (SQL injection safe).
 - `db::Query` supports `.limit()` and `.offset()` for bounded SQL pagination.

@@ -37,11 +37,13 @@
    MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
    LDAP_JWT_SECRET=$(openssl rand -hex 32)
    CORS_ORIGINS=https://qa.company.com,http://localhost:3005
+   TRUSTED_PROXY_HOPS=1
    DEV_LOGIN=false
    SEED_DEMO_DATA=false
    EOF
    chmod 600 .env
    ```
+   Set `TRUSTED_PROXY_HOPS=2` when a TLS proxy or load balancer sits in front of the bundled Nginx; otherwise every user shares one rate limit.
 
 2. **Optional — Active Directory / LDAP**:
    ```env
