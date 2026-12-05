@@ -12,6 +12,8 @@ pub struct LdapUser {
     pub email: String,
     pub name: String,
     pub member_of: Vec<String>,
+    /// DN from the directory's `manager` attribute; empty when the directory has none.
+    pub manager_dn: String,
 }
 
 /// Escape a value for use inside an LDAP filter (RFC 4515).
@@ -110,7 +112,7 @@ pub async fn authenticate(
             &cfg.base_dn,
             Scope::Subtree,
             &filter,
-            vec!["mail", "displayName", "cn", "memberOf"],
+            vec!["mail", "displayName", "cn", "memberOf", "manager"],
         )
         .await
         .map_err(|e| format!("LDAP Error: {e}"))?
@@ -128,20 +130,28 @@ pub async fn authenticate(
         Err(_) => return Ok(None),
     };
     let _ = user_conn.unbind().await;
-    let email = first_attr(&entry.attrs, &["mail"], "").to_lowercase();
-    let name = first_attr(&entry.attrs, &["displayName", "cn"], username);
+    Ok(Some(user_from_entry(entry, username)))
+}
+
+fn user_from_entry(entry: &SearchEntry, username: &str) -> LdapUser {
+    debug_assert!(!entry.dn.is_empty());
     let member_of: Vec<String> = entry
         .attrs
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("memberOf"))
         .flat_map(|(_, v)| v.iter().map(|s| s.to_lowercase()))
         .collect();
-    Ok(Some(LdapUser {
+    let user = LdapUser {
         dn: entry.dn.clone(),
-        email,
-        name,
+        email: first_attr(&entry.attrs, &["mail"], "").to_lowercase(),
+        name: first_attr(&entry.attrs, &["displayName", "cn"], username),
         member_of,
-    }))
+        manager_dn: first_attr(&entry.attrs, &["manager"], "")
+            .trim()
+            .to_string(),
+    };
+    debug_assert!(!user.name.is_empty() || username.is_empty());
+    user
 }
 
 pub async fn test_connection(cfg: &LdapCfg) -> Result<usize, String> {

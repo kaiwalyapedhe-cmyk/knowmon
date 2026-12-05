@@ -15,7 +15,7 @@ use sqlx::Row;
 
 pub type Db = PgPool;
 
-pub const TABLES: [&str; 24] = [
+pub const TABLES: [&str; 25] = [
     "users",
     "interactions",
     "qa_forms",
@@ -40,6 +40,7 @@ pub const TABLES: [&str; 24] = [
     "transmon_sampling",
     "auth_sessions",
     "audit_logs",
+    "bq_snapshots",
 ];
 
 fn table(name: &str) -> String {
@@ -665,6 +666,8 @@ pub async fn ensure_indexes(db: &Db) {
         "CREATE INDEX IF NOT EXISTS qa_form_versions_form_idx ON qa_form_versions ((data ->> 'form_id'), (data ->> 'version') DESC)",
         "CREATE INDEX IF NOT EXISTS kb_feedback_article_idx ON kb_feedback ((data ->> 'article_id'), (data ->> 'user_id'))",
         "CREATE INDEX IF NOT EXISTS users_env_idx ON users ((data ->> 'env'), (data ->> 'user_id'))",
+        "CREATE INDEX IF NOT EXISTS users_team_lead_idx ON users ((data ->> 'team_lead_id'))",
+        "CREATE INDEX IF NOT EXISTS interactions_form_created_idx ON interactions ((data ->> 'form_id'), (data ->> 'created_at'))",
     ];
     for sql in extra {
         if let Err(err) = sqlx::query(sql).execute(db).await {

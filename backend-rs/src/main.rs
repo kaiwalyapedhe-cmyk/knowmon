@@ -4,6 +4,7 @@
 mod ai;
 mod audit_score;
 mod auth;
+mod bq;
 mod config;
 mod db;
 mod error;

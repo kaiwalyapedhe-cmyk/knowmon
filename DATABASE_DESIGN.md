@@ -27,6 +27,9 @@ Data repair for Audit Form submissions: links their interactions and coaching se
 
 A failed migration is fatal: the backend logs it and exits.
 
+### `0004_bq_snapshots.sql`
+Adds `bq_snapshots` (one frozen Bottom Quartile ranking per process and month, id `bq-<form>-<YYYY-MM>`) and indexes on `users.team_lead_id` and on interactions by form and date. Users gain `team_lead_id` and `team_lead_source` (`manual` or `directory`).
+
 ## 3. Query & Pagination Hardening
 - All SQL predicates in `backend-rs/src/db.rs` use parameterized `$1..$N` bindings (SQL injection safe).
 - `db::Query` supports `.limit()` and `.offset()` for bounded SQL pagination.

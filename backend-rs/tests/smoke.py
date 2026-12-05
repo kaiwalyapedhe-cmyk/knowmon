@@ -321,5 +321,77 @@ check("audit update rescored", status == 200 and body.get("audit_score") == 100 
 status, body = call("GET", f"/interactions/{audit_id}", token=agent)
 check("interaction follows the update", status == 200 and body.get("overall_score") == 100, body)
 
+# performance: bottom quartile (BQ) report, team leads and monthly snapshots
+status, _ = call("GET", "/performance/bq?form_id=form-voice&month=2026-11", token=agent)
+check("agents cannot open the BQ report", status == 403, status)
+tag = uuid.uuid4().hex[:6]
+status, bq_form = call("POST", "/qa-forms", token=admin, body={"name": "BQ smoke", "form_id": f"BQ_{tag}", "sections": [
+    {"id": "s", "title": "Quality", "kind": "scoring", "questions": [
+        {"id": "q", "parameter": "Overall", "domain": "Quality", "weight": 1, "scoring_options": "A:100, B:90, C:80, D:70, E:60"}]}]})
+check("create BQ form", status == 200, bq_form)
+
+
+def make_user(name, role, password=None):
+    body = {"name": name, "email": f"{name.lower().replace(' ', '.')}.{tag}@jswshakti.in", "role": role}
+    if password:
+        body["password"] = password
+    s, u = call("POST", "/users", token=admin, body=body)
+    return u if s == 200 else {}
+
+
+bq_agents = {letter: make_user(f"BQ {letter}", "agent") for letter in "ABCDEF"}
+lead = make_user("BQ Lead", "team_lead", password="Lead-pass-123")
+check("BQ users created", all(u.get("user_id") for u in bq_agents.values()) and lead.get("user_id"), lead)
+for letter, user in bq_agents.items():
+    for _ in range(2 if letter == "F" else 5):
+        call("POST", "/qa-ops/audits", token=admin, body={"Form Id": bq_form.get("id"), "Agentid": user.get("email"),
+             "Agentname": user.get("name"), "section_answers": [{"id": "q", "option": letter if letter != "F" else "E"}]})
+call("POST", "/qa-ops/audits", token=admin, body={"Form Id": bq_form.get("id"), "Agentid": "nobody@example.test",
+     "Agentname": "Nobody", "section_answers": [{"id": "q", "option": "A"}]})
+
+status, body = call("PATCH", f"/users/{bq_agents['A']['user_id']}/team-lead", token=admin, body={"team_lead_id": bq_agents["B"]["user_id"]})
+check("an agent cannot be a team lead", status == 400, body)
+status, body = call("PATCH", f"/users/{lead['user_id']}/team-lead", token=admin, body={"team_lead_id": lead["user_id"]})
+check("nobody leads themselves", status == 400, body)
+status, _ = call("PATCH", f"/users/{bq_agents['D']['user_id']}/team-lead", token=agent, body={"team_lead_id": lead["user_id"]})
+check("only admins set team leads", status == 403, status)
+for letter in "DE":
+    status, body = call("PATCH", f"/users/{bq_agents[letter]['user_id']}/team-lead", token=admin, body={"team_lead_id": lead["user_id"]})
+check("admin sets a team lead", status == 200 and body.get("team_lead_source") == "manual", body)
+
+month = time.strftime("%Y-%m", time.gmtime(time.time() + 330 * 60))
+status, report = call("GET", f"/performance/bq?form_id={bq_form.get('id')}&month={month}", token=admin)
+ranks = {a["agent_id"]: a for a in report.get("agents", [])} if status == 200 else {}
+by = lambda letter: ranks.get(bq_agents[letter]["user_id"], {})
+check("BQ report ranks agents", status == 200 and report.get("ranked") == 5 and report.get("bq_count") == 2 and report.get("cutoff") == 70, report)
+check("bottom quarter flagged", by("E").get("bq") and by("D").get("bq") and not by("C").get("bq") and by("A").get("rank") == 1, ranks)
+check("too few audits not ranked", by("F").get("rank") is None and by("F").get("audits") == 2, by("F"))
+check("unlinked audits counted", report.get("unlinked_audits") == 1 and report.get("frozen") is False, report)
+status, body = call("POST", "/performance/bq/snapshots", token=admin, body={"form_id": bq_form.get("id"), "month": month})
+check("running month cannot be frozen", status == 400, body)
+
+_, lead_login = call("POST", "/auth/ldap/login", body={"username": lead["email"], "password": "Lead-pass-123"})
+lead_token = lead_login.get("token")
+status, team_report = call("GET", f"/performance/bq?form_id={bq_form.get('id')}&month={month}", token=lead_token)
+team_ids = sorted(a["agent_id"] for a in team_report.get("agents", [])) if status == 200 else []
+check("team lead sees only their team", status == 200 and team_report.get("scope") == "team"
+      and team_ids == sorted([bq_agents["D"]["user_id"], bq_agents["E"]["user_id"]]) and team_report.get("ranked") == 5, team_report)
+status, _ = call("POST", "/performance/bq/snapshots", token=lead_token, body={"form_id": bq_form.get("id"), "month": "2026-01"})
+check("team leads cannot freeze", status == 403, status)
+
+prev = time.strftime("%Y-%m", time.gmtime(time.time() + 330 * 60 - 40 * 86400))
+status, snap = call("POST", "/performance/bq/snapshots", token=admin, body={"form_id": bq_form.get("id"), "month": prev})
+check("finished month frozen", status == 200 and snap.get("taken_by_name") and snap.get("trigger") == "manual", snap)
+status, body = call("POST", "/performance/bq/snapshots", token=admin, body={"form_id": bq_form.get("id"), "month": prev})
+check("month frozen only once", status == 409, body)
+status, body = call("GET", f"/performance/bq?form_id={bq_form.get('id')}&month={prev}", token=admin)
+check("frozen month served from snapshot", status == 200 and body.get("frozen") is True and body.get("complete_month") is True, body)
+status, body = call("GET", "/performance/bq/snapshots", token=admin)
+check("snapshots listed", status == 200 and any(r.get("month") == prev for r in body), body)
+status, _ = call("POST", "/cron/bq-snapshot")
+check("cron needs the secret", status == 401, status)
+status, body = call("GET", f"/performance/bq?form_id={bq_form.get('id')}&month=2026-13", token=admin)
+check("bad month rejected", status == 400, body)
+
 passed = sum(1 for _, ok, _ in results if ok)
 print(f"\n{passed}/{len(results)} checks passed")

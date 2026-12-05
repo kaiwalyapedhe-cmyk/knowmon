@@ -7,6 +7,7 @@ pub mod integrations;
 pub mod interactions;
 pub mod kb;
 pub mod misc;
+pub mod performance;
 pub mod qa;
 pub mod transmon;
 pub mod users;
@@ -25,6 +26,7 @@ pub fn api_router() -> Router<AppState> {
         .merge(interactions::router())
         .merge(kb::router())
         .merge(misc::router())
+        .merge(performance::router())
         .merge(digest::router())
         .merge(integrations::router())
         .merge(auth_ldap::router())

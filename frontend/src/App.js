@@ -29,6 +29,7 @@ import Calibrations from "@/pages/Calibrations";
 import CalibrationDetail from "@/pages/CalibrationDetail";
 import QAOperations from "@/pages/QAOperations";
 import KnowledgeGovernance from "@/pages/KnowledgeGovernance";
+import Performance from "@/pages/Performance";
 import { ldapToken } from "@/lib/api";
 
 function Protected() {
@@ -107,7 +108,8 @@ function App() {
               <Route path="/trees/:id/edit" element={<TreeEditor />} />
               <Route path="/training" element={<Training />} />
               <Route path="/training/:id" element={<Course />} />
-              <Route path="/users" element={<Users />} />
+              <Route path="/performance" element={<Performance />} />
+            <Route path="/users" element={<Users />} />
               <Route path="/disputes" element={<Disputes />} />
               <Route path="/calibration" element={<Calibrations />} />
               <Route path="/calibration/:id" element={<CalibrationDetail />} />

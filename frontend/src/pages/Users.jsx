@@ -89,6 +89,17 @@ export default function Users() {
     }
   };
 
+  // Team lead: who sees this user's performance reports
+  const changeTeamLead = async (uid, leadId) => {
+    try {
+      await api.patch(`/users/${uid}/team-lead`, { team_lead_id: leadId });
+      toast.success(leadId ? "Team lead updated" : "Team lead cleared");
+      load();
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
   // Handle Toggle Active/Disabled Status
   const toggleStatus = async (user) => {
     const nextDisabled = !user.disabled;
@@ -183,6 +194,19 @@ export default function Users() {
       agents: data.users.filter((u) => u.role === "agent").length,
     };
   }, [data]);
+
+  // Anyone but agents can lead a team. A lead set earlier who no longer qualifies (or has not signed in) stays listed with a note.
+  const leadOptions = (user) => {
+    const leads = (data?.users || [])
+      .filter((x) => x.role !== "agent" && !x.disabled && x.user_id !== user.user_id)
+      .map((x) => ({ value: x.user_id, label: x.name || x.email }));
+    if (user.team_lead_id && !leads.some((l) => l.value === user.team_lead_id)) {
+      const known = (data?.users || []).find((x) => x.user_id === user.team_lead_id);
+      const note = !known ? "not signed in yet" : known.disabled ? "deactivated" : "agent role: make them a team lead";
+      leads.push({ value: user.team_lead_id, label: `${known?.name || user.team_lead_id} (${note})` });
+    }
+    return leads;
+  };
 
   if (!isAdmin) return <p className="text-slate-500 p-8">Administrators only.</p>;
   if (loading && !data) return <div className="p-8 label-mono">Loading user directory…</div>;
@@ -280,6 +304,7 @@ export default function Users() {
               <th className="p-4">User</th>
               <th className="p-4">Email</th>
               <th className="p-4">Role</th>
+                <th className="p-4">Team Lead</th>
               <th className="p-4">Authentication</th>
               <th className="p-4">Status</th>
               <th className="p-4">Joined</th>
@@ -289,7 +314,7 @@ export default function Users() {
           <tbody className="divide-y divide-slate-200">
             {filteredUsers.length === 0 ? (
               <tr>
-                <td colSpan={7} className="p-8 text-center text-slate-500">
+                <td colSpan={8} className="p-8 text-center text-slate-500">
                   No users found matching your criteria.
                 </td>
               </tr>
@@ -331,6 +356,16 @@ export default function Users() {
                         options={(data?.roles || []).map((r) => ({ value: r, label: ROLE_LABELS[r] || r }))}
                         className="text-xs py-1"
                       />
+                    </td>
+                    <td className="p-4">
+                      <NativeSelect
+                        testId={`team-lead-select-${u.user_id}`}
+                        value={u.team_lead_id || ""}
+                        onChange={(lead) => changeTeamLead(u.user_id, lead)}
+                        options={[{ value: "", label: "None" }, ...leadOptions(u)]}
+                        className="text-xs py-1"
+                      />
+                      {u.team_lead_source === "directory" && <div className="mt-1 text-[10px] text-slate-400">From directory</div>}
                     </td>
                     <td className="p-4">
                       {u.has_password ? (

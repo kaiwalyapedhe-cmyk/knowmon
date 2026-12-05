@@ -20,6 +20,7 @@
 ## Key Modules
 
 - **Quality Assurance**: QA Forms (including `SM FORM` / `PID0053_001`), QA Operations (Audit Reports, Auto Sampling, Coverage, Queue, Policies), Calibration, Coaching, and Disputes.
+- **Performance**: monthly Bottom Quartile (BQ) report per process: agents with 5+ audits ranked by average QA score, lowest 25% flagged, repeat BQ marked, months frozen as snapshots. Team leads see their own team (set on Users & Roles, or from the directory's `manager` attribute).
 - **Knowledge & Training**: Knowledge Hub, Knowledge Governance, Decision Trees, Training courses & quizzes, and Customer Self-Service Portal.
 - **Administration & Security**: Users & Roles (12-role RBAC), Active Directory / LDAP & Digest integration, sliding-window API rate limiting (`429` + `Retry-After`), strict CSP (`script-src 'self'`), and audit logging.
 

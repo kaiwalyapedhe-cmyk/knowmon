@@ -78,6 +78,12 @@ pub struct RoleIn {
     pub role: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct TeamLeadIn {
+    /// Empty clears the link; the directory's manager is used again at the next sign-in.
+    pub team_lead_id: String,
+}
+
 // ---------- QA forms ----------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

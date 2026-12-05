@@ -203,7 +203,32 @@ async fn authenticate_directory(
             name
         },
         member_of: Vec::new(),
+        manager_dn: String::new(),
     })
+}
+
+/// Account id of a directory user. Derived from the DN, so a manager can be linked before
+/// they have signed in themselves.
+pub fn directory_user_id(dn: &str) -> String {
+    debug_assert!(!dn.trim().is_empty());
+    let id = format!("ldap_{}", &sha256_hex(&dn.trim().to_lowercase())[..24]);
+    debug_assert_eq!(id.len(), 29);
+    id
+}
+
+/// Team lead taken from the directory's `manager` attribute, unless an admin set one by hand.
+fn directory_team_lead(existing: Option<&Document>, info: &ldap::LdapUser) -> Document {
+    debug_assert!(!info.dn.is_empty());
+    let manual = existing.is_some_and(|ex| doc_str(ex, "team_lead_source") == "manual");
+    if manual || info.manager_dn.is_empty() || info.manager_dn.eq_ignore_ascii_case(&info.dn) {
+        return Document::new();
+    }
+    let lead = as_doc(json!({
+        "team_lead_id": directory_user_id(&info.manager_dn),
+        "team_lead_source": "directory",
+    }));
+    debug_assert_eq!(lead.len(), 2);
+    lead
 }
 
 async fn upsert_directory_user(
@@ -211,7 +236,7 @@ async fn upsert_directory_user(
     integrations: &crate::config::Integrations,
     info: &ldap::LdapUser,
 ) -> ApiResult<(String, String)> {
-    let uid = format!("ldap_{}", &sha256_hex(&info.dn.to_lowercase())[..24]);
+    let uid = directory_user_id(&info.dn);
     let lead_group = integrations.ldap.team_lead_group_dn.to_lowercase();
     let existing = db::find_one(&st.db, "users", as_doc(json!({ "user_id": &uid }))).await?;
     if let Some(ref ex) = existing {
@@ -236,15 +261,20 @@ async fn upsert_directory_user(
         DEFAULT_ROLE.to_string()
     };
 
+    let team = directory_team_lead(existing.as_ref(), info);
     if existing.is_none() {
-        db::insert(&st.db, "users", as_doc(json!({
+        let mut doc = as_doc(json!({
             "user_id": &uid, "email": info.email.to_lowercase(), "name": &info.name,
             "auth": "ldap", "env": st.env_name(), "role": &role, "disabled": false, "created_at": now(),
-        }))).await?;
+        }));
+        doc.extend(team);
+        db::insert(&st.db, "users", doc).await?;
     } else {
-        db::set_fields(&st.db, "users", as_doc(json!({ "user_id": &uid })), as_doc(json!({
+        let mut fields = as_doc(json!({
             "email": info.email.to_lowercase(), "name": &info.name, "auth": "ldap", "env": st.env_name(),
-        }))).await?;
+        }));
+        fields.extend(team);
+        db::set_fields(&st.db, "users", as_doc(json!({ "user_id": &uid })), fields).await?;
     }
     Ok((uid, role))
 }

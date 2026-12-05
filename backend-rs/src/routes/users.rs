@@ -2,7 +2,9 @@ use crate::auth::{hash_password, role_of, verify_password, Admin, Member, Staff}
 use crate::db::{self, Query as DbQuery};
 use crate::error::{ApiResult, AppError};
 use crate::ldap::password_ok as ldap_password_ok;
-use crate::models::{ChangePasswordIn, CreateUserIn, ResetPasswordIn, RoleIn, StatusIn};
+use crate::models::{
+    ChangePasswordIn, CreateUserIn, ResetPasswordIn, RoleIn, StatusIn, TeamLeadIn,
+};
 use crate::state::AppState;
 use crate::util::*;
 use crate::util::{as_doc, Document};
@@ -20,6 +22,7 @@ pub fn router() -> Router<AppState> {
         .route("/users/:user_id/reset-password", post(reset_password))
         .route("/users/:user_id/status", patch(set_user_status))
         .route("/users/:user_id/role", patch(set_role))
+        .route("/users/:user_id/team-lead", patch(set_team_lead))
         .route("/people", get(people))
 }
 
@@ -299,6 +302,49 @@ async fn set_role(
     )
     .await?;
     Ok(Json(json!({ "user_id": user_id, "role": body.role })))
+}
+
+/// Link an agent to their team lead, who then sees the agent's performance reports.
+async fn set_team_lead(
+    State(st): State<AppState>,
+    Admin(_admin): Admin,
+    Path(user_id): Path<String>,
+    Json(body): Json<TeamLeadIn>,
+) -> ApiResult<Json<Value>> {
+    let lead_id = body.team_lead_id.trim().to_string();
+    if lead_id == user_id {
+        return Err(AppError::bad("A user cannot be their own team lead"));
+    }
+    let scoped = |id: &str| {
+        as_doc(json!( { "user_id": id, "env": { "$in": [st.env_name(), Value::Null] } }))
+    };
+    db::find_one(&st.db, "users", scoped(&user_id))
+        .await?
+        .ok_or_else(|| AppError::not_found("User not found"))?;
+    if !lead_id.is_empty() {
+        let lead = db::find_one(&st.db, "users", scoped(&lead_id))
+            .await?
+            .ok_or_else(|| AppError::bad("Team lead not found"))?;
+        if !STAFF.contains(&effective_role(lead.get("role")).as_str())
+            || doc_bool(&lead, "disabled")
+        {
+            return Err(AppError::bad("Choose an active staff member as team lead"));
+        }
+    }
+    // An admin's choice is kept over the directory's manager; clearing it hands back to the directory.
+    let source = if lead_id.is_empty() { "" } else { "manual" };
+    debug_assert!(lead_id.is_empty() == source.is_empty());
+    db::set_fields(
+        &st.db,
+        "users",
+        scoped(&user_id),
+        as_doc(json!( { "team_lead_id": &lead_id, "team_lead_source": source })),
+    )
+    .await?;
+    debug_assert!(!user_id.is_empty());
+    Ok(Json(
+        json!({ "user_id": user_id, "team_lead_id": lead_id, "team_lead_source": source }),
+    ))
 }
 
 async fn people(State(st): State<AppState>, Staff(_m): Staff) -> ApiResult<Json<Vec<Value>>> {

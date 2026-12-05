@@ -39,6 +39,10 @@ curl -fsS http://127.0.0.1:${FRONTEND_PORT:-3005}/api/health/live
 - LDAP/SMTP settings saved from the Integrations screen go to the `knowmon_app_config` volume (`/app/config/settings.env`, owner-only) and take precedence over `.env`. Back it up like a secret.
 - A failed database migration stops the backend from starting; check `docker compose logs backend`.
 
+- To freeze each month's Bottom Quartile list automatically, schedule on the 1st of every month:
+  `curl -fsS -X POST -H "Authorization: Bearer $WEBHOOK_CRON_SECRET" http://127.0.0.1:${FRONTEND_PORT:-3005}/api/cron/bq-snapshot`
+  Running it twice is harmless. Managers can also freeze a month from the Performance page.
+
 ## 6. Graceful Shutdown & Updates
 ```bash
 git pull
