@@ -9,7 +9,7 @@ use axum::http::request::Parts;
 use axum::http::HeaderMap;
 use base64::Engine;
 use hmac::{Hmac, Mac};
-use rsa::{BigUint, Pkcs1v15Sign, RsaPublicKey};
+use num_bigint::BigUint;
 use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -219,15 +219,59 @@ async fn clerk_profile(state: &AppState, user_id: &str) -> ApiResult<ClerkProfil
     Ok(ClerkProfile { email, name })
 }
 
+/// DER prefix of a SHA-256 `DigestInfo` (RFC 8017, section 9.2, note 1).
+const SHA256_DIGEST_INFO: [u8; 19] = [
+    0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
+    0x00, 0x04, 0x20,
+];
+const MIN_RSA_BYTES: usize = 256;
+const MAX_RSA_BYTES: usize = 1024;
+
+/// The PKCS#1 v1.5 encoding of SHA-256(`message`) for a `k`-byte modulus (EMSA-PKCS1-v1_5).
+fn emsa_pkcs1_sha256(message: &[u8], k: usize) -> Vec<u8> {
+    debug_assert!(k >= MIN_RSA_BYTES);
+    let hash = Sha256::digest(message);
+    let tail = SHA256_DIGEST_INFO.len() + hash.len();
+    let mut em = Vec::with_capacity(k);
+    em.extend_from_slice(&[0x00, 0x01]);
+    em.resize(k - tail - 1, 0xff);
+    em.push(0x00);
+    em.extend_from_slice(&SHA256_DIGEST_INFO);
+    em.extend_from_slice(&hash);
+    debug_assert_eq!(em.len(), k);
+    em
+}
+
+/// RS256 (RSASSA-PKCS1-v1_5 with SHA-256) check of a JWT signature against a public key given
+/// as modulus and exponent, as Clerk's JWKS publishes it (RFC 8017, section 8.2.2).
+///
+/// Only the public key is involved, so nothing secret can leak through timing. The expected
+/// encoding is rebuilt and compared whole rather than parsed, which rules out the padding
+/// parsing flaws behind forged RSA signatures. Keys outside 2048-8192 bits are refused.
 fn rsa_verify_sha256(n: &[u8], e: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    let n = BigUint::from_bytes_be(n);
-    let e = BigUint::from_bytes_be(e);
-    let Ok(key) = RsaPublicKey::new(n, e) else {
+    debug_assert!(!message.is_empty());
+    let modulus = BigUint::from_bytes_be(n);
+    let exponent = BigUint::from_bytes_be(e);
+    let k = modulus.bits().div_ceil(8) as usize;
+    let odd = |v: &BigUint| v.bit(0);
+    if !(MIN_RSA_BYTES..=MAX_RSA_BYTES).contains(&k)
+        || signature.len() != k
+        || !odd(&modulus)
+        || !odd(&exponent)
+        || exponent <= BigUint::from(1u8)
+        || exponent >= modulus
+    {
         return false;
-    };
-    let hashed = Sha256::digest(message);
-    key.verify(Pkcs1v15Sign::new::<Sha256>(), &hashed, signature)
-        .is_ok()
+    }
+    let s = BigUint::from_bytes_be(signature);
+    if s >= modulus {
+        return false;
+    }
+    let m = s.modpow(&exponent, &modulus).to_bytes_be();
+    let mut em = vec![0u8; k - m.len()];
+    em.extend_from_slice(&m);
+    debug_assert_eq!(em.len(), k);
+    em == emsa_pkcs1_sha256(message, k)
 }
 
 async fn fetch_clerk_jwk(state: &AppState, kid: &str) -> ApiResult<(Vec<u8>, Vec<u8>)> {
@@ -511,6 +555,31 @@ pub fn sha256_hex_bytes(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 2048-bit key and signature made with OpenSSL (`openssl dgst -sha256 -sign`).
+    const RS256_N: &str = "b4ee56ab08f441c74e53f8a362b2667b5631bec2f9343c5ed7a42788895d53a1d9822aa094ffe724312b8cbec0acd9edf7d6cc5d28eeef31cf2ea2b352bc602b8393259333b3730a5c5ac4ff5ad471adebd0d5068691dde5d0c9809d5a20d0ea364db8990146ed4b36e50ca81bc40bc793b6c04c5bbadcbb1046debd15e494f9f41dd7ca9df99c5f12482fd633b6fa95aefdb9a4e6050ea6e0075cb615e13853251f720c51cb314d74b5122f8d2ce43fc197da5a096ffc62c1154da13dadb68fdde54b12b32e1122bbf6a64765f28ce3da1ad5753712c34a0bd346ff86dfeabf0689c7b1045048d4d622aaf7d78f356b5583f0eb7fa04f4bcabed2041518dc91";
+    const RS256_SIG: &str = "9d0133448767096221b508c30e6813069b592de712e6112ca4851f7a89f5a2d18ffe25f6923e3841521da34da102a61f10c63b00bf95301c30141c21ef4cab708b78bac33fd3e588dc84a39ea0c26af67a866fe8955859f6cbc7a1101ee243b3ce7d350360350bb91ffb9eedf2e25d7a35723a7b191f236a5b03980433f6975b6a34bddda047375b59b56dffe0c2d128e47afabe87746df7d4b56c4c2325c5368aa6214e4de506baa90e2341760f26c86638a5c77c46d34fe9bb173db78248fb7d694dd41c2b5347b311dd39cad1cfbbdb790d5d1d0a3eb3249d62048aee4703da10e933f71a8a4652a563b28f7ef08c7fa4e0085eb3e56887ca1a5be77510f6";
+    const RS256_MSG: &[u8] = b"eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEyMyJ9";
+
+    #[test]
+    fn rs256_signature_check() {
+        let n = hex::decode(RS256_N).unwrap();
+        let sig = hex::decode(RS256_SIG).unwrap();
+        let e = [1u8, 0, 1];
+        assert!(rsa_verify_sha256(&n, &e, RS256_MSG, &sig));
+        assert!(!rsa_verify_sha256(
+            &n,
+            &e,
+            b"eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9",
+            &sig
+        ));
+        let mut bad = sig.clone();
+        bad[10] ^= 1;
+        assert!(!rsa_verify_sha256(&n, &e, RS256_MSG, &bad));
+        assert!(!rsa_verify_sha256(&n, &[3], RS256_MSG, &sig));
+        assert!(!rsa_verify_sha256(&n[..128], &e, RS256_MSG, &sig[..128]));
+        assert!(!rsa_verify_sha256(&[], &e, RS256_MSG, &sig));
+    }
 
     #[test]
     fn password_hash_and_verify() {

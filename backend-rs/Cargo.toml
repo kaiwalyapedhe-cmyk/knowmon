@@ -28,7 +28,9 @@ dotenvy = "0.15"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "stream", "multipart", "charset"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rsa = { version = "0.9", features = ["sha2"] }
+# RS256 verification of Clerk session tokens with the public key only (replaces `rsa`,
+# which carries CVE-2023-49092 and has no fixed release). Pure Rust, no C toolchain needed.
+num-bigint = "0.4"
 calamine = "0.39"
 csv = "1"
 ldap3 = { version = "0.11", default-features = false, features = ["tls-native"] }

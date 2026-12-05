@@ -27,3 +27,7 @@
 
 8. **Client-supplied audit scores (`audit_score.rs`, `routes/audits.rs`)**
    - Scores, fatal status, author and audit id are set by the server from the form definition and answers.
+
+9. **CVE-2023-49092 in the `rsa` crate (`auth.rs`, `Cargo.toml`)**
+   - Clerk session tokens are now checked with a pure-Rust RS256 verification (`num-bigint`, public key only, encoding rebuilt and compared whole). The `rsa` crate is no longer a dependency.
+   - `rsa` still appears in `Cargo.lock` through sqlx's optional MySQL driver, which is not compiled. Accepted in `.trivyignore` until 2027-06-30.

@@ -1,0 +1,11 @@
+# Trivy findings reviewed and accepted. Each entry says why and expires, so it is checked again.
+
+# CVE-2023-49092 / RUSTSEC-2023-0071: timing side channel ("Marvin") in the `rsa` crate's
+# private-key operations. No fixed release exists.
+# - The app no longer uses `rsa`: Clerk tokens are checked with the public key only
+#   (`rsa_verify_sha256` in backend-rs/src/auth.rs, num-bigint).
+# - `rsa` stays in backend-rs/Cargo.lock only because sqlx lists its optional MySQL driver
+#   there. That driver is not enabled (sqlx features: postgres only), so `rsa` is never
+#   compiled: `cargo tree -i rsa` prints nothing.
+# Re-check when sqlx is upgraded or this entry expires.
+CVE-2023-49092 exp:2027-06-30
